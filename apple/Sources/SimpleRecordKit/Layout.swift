@@ -400,7 +400,7 @@ extension SceneTemplate {
             let r = contain(sa, Rect(x: inset, y: inset, w: w - 2 * inset, h: h - 2 * inset))
             layers = [screen(r, .rounded(radius, r.w, r.h)), overlay()]
         case .sideBySide, .camScreen, .vertical:
-            var (s, c) = sideBySide(w: w, h: h, m: m, sa: sa, vertical: self == .vertical)
+            var (s, c) = sideBySideBoxes(w: w, h: h, m: m, sa: sa, vertical: self == .vertical)
             if self == .camScreen { (s, c) = swapPlaces(s, c) }
             layers = [screen(s, .rounded(radius, s.w, s.h)), cam(c, .cover, camStyle(c))]
         case .split:
@@ -428,7 +428,7 @@ extension SceneTemplate {
 
 /// The two boxes of a two-piece layout: side by side on a landscape frame,
 /// stacked on a portrait one, centered as a group.
-func sideBySide(w: Double, h: Double, m: Double, sa: Double, vertical: Bool) -> (Rect, Rect) {
+func sideBySideBoxes(w: Double, h: Double, m: Double, sa: Double, vertical: Bool) -> (Rect, Rect) {
     if w >= h {
         let camAspect = 0.75
         let hs = min((w - 3 * m) / (sa + camAspect), h - 2 * m).rounded(.down)
