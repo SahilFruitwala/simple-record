@@ -30,6 +30,7 @@ struct EditorView: View {
                     SelectionInspector(model: model)
                     LookInspector(look: model.binding(\.look, "Change Look"), hasCamera: model.project.recording.hasCamera,
                                   cameraID: .constant(nil))
+                    AudioPanel(model: model)
                     ExportPanel(model: model, settings: app.settings)
                 }
                 .padding(18)
@@ -400,6 +401,9 @@ struct ExportPanel: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .keyboardShortcut("e", modifiers: .command)
+                    Button { model.exportGIF() } label: {
+                        Label("Export GIF", systemImage: "photo.stack").frame(maxWidth: .infinity)
+                    }
                     Text("\(settings.longSide) px · \(settings.fps) fps · \(settings.codec.label) — change in Settings")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -412,6 +416,42 @@ struct ExportPanel: View {
                 }
             }
             .animation(.spring(response: 0.4, dampingFraction: 0.8), value: model.exportProgress == nil)
+        }
+    }
+}
+
+/// The edit's sound: volumes and the cleaned-up microphone.
+struct AudioPanel: View {
+    let model: EditorModel
+
+    var body: some View {
+        let rec = model.project.recording
+        if rec.micTrack != nil || rec.systemAudioTrack != nil {
+            InspectorSection("Sound") {
+                VStack(alignment: .leading, spacing: 12) {
+                    if rec.micTrack != nil {
+                        LabeledSlider(title: "Microphone", value: model.binding(\.audio.micVolume, "Microphone Volume"),
+                                      range: 0...2, format: .percent)
+                        if let p = model.enhancing {
+                            ProgressView("Cleaning up the microphone…", value: p).font(.caption)
+                        } else {
+                            Toggle(isOn: Binding(get: { model.project.audio.enhanceMic }, set: { model.setEnhanceMic($0) })) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Enhance microphone")
+                                    Text(MicEnhancer.hasVoiceIsolation ? "Removes hiss, keyboard and room noise"
+                                                                       : "Low cut and gentle compression")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    if rec.systemAudioTrack != nil {
+                        LabeledSlider(title: "System audio", value: model.binding(\.audio.systemVolume, "System Volume"),
+                                      range: 0...2, format: .percent)
+                    }
+                }
+                .controlSize(.small)
+            }
         }
     }
 }

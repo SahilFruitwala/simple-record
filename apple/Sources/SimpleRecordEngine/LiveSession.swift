@@ -28,6 +28,9 @@ public struct LiveStatus: Sendable, Equatable {
     public var elapsed: Double = 0
     public var previewWidth = 0
     public var previewHeight = 0
+    /// Meters, 0-1 on a dB scale.
+    public var systemLevel: Float = 0
+    public var micLevel: Float = 0
 
     public init() {}
 }
@@ -43,6 +46,7 @@ public final class LiveSession: @unchecked Sendable {
     @MainActor public let cursor: CursorRecorder
 
     private let screenFrame = LatestFrame()
+    private let levels = AudioLevels()
     private let cameraFrame = LatestFrame()
 
     // Render queue state.
@@ -73,13 +77,17 @@ public final class LiveSession: @unchecked Sendable {
             self?.cameraFrame.value = pb
             self?.recorder?.cameraFrame(pb, at: t)
         }
-        screen.onAudio = { [weak self] sb, kind in self?.recorder?.audio(sb, kind: kind) }
+        screen.onAudio = { [weak self] sb, kind in
+            self?.levels.update(sb, kind: kind)
+            self?.recorder?.audio(sb, kind: kind)
+        }
     }
 
     // MARK: Sources
 
     public func startSources(_ s: RecorderSettings) async throws {
-        try await screen.start(.init(displayID: s.displayID, fps: s.fps, showCursor: false, systemAudio: s.systemAudio,
+        try await screen.start(.init(displayID: s.displayID, windowID: s.windowID, fps: s.fps, showCursor: false,
+                                     systemAudio: s.systemAudio,
                                      microphone: s.microphone, microphoneID: s.microphoneID))
         try updateCamera(s)
         show(s, animate: false)
@@ -132,10 +140,10 @@ public final class LiveSession: @unchecked Sendable {
     /// from the main thread). Skips a frame while the GPU is busy.
     @MainActor
     public func renderPreview(into layer: CAMetalLayer) {
-        let displayID = screen.display?.id ?? CGMainDisplayID()
-        let pose = cursor.peek(displayID: displayID)
+        let area = screen.captureArea
+        let pose = cursor.peek(area: area)
         let images = cursor.images
-        let pointsWide = CGDisplayBounds(displayID).width
+        let pointsWide = area.width
         let textures = cursor.textures
         let target = Unchecked(layer)
         renderQueue.async { [self] in
@@ -193,6 +201,7 @@ public final class LiveSession: @unchecked Sendable {
         }
         let (w, h) = previewSize
         s.previewWidth = Int(w); s.previewHeight = Int(h)
+        (s.systemLevel, s.micLevel) = levels.current
         return s
     }
 
@@ -207,13 +216,14 @@ public final class LiveSession: @unchecked Sendable {
                                 cameraSize: camSize, systemAudio: s.systemAudio, microphone: s.microphone,
                                 firstScreen: screenFrame.value, firstCamera: s.camera ? cameraFrame.value : nil)
         recorder = r
+        Log.record.info("Recording \(files.folder.lastPathComponent, privacy: .public): screen \(screenSize.0)x\(screenSize.1), camera \(camSize != nil), \(s.fps) fps")
         cursorLog = []
         cursor.start()
-        let displayID = screen.display?.id ?? CGMainDisplayID()
+        let area = screen.captureArea
         let timer = Timer(timeInterval: 1.0 / Double(s.fps), repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let r = self.recorder, !r.isPaused else { return }
-                self.cursorLog.append(self.cursor.sample(t: r.elapsed, displayID: displayID))
+                self.cursorLog.append(self.cursor.sample(t: r.elapsed, area: area))
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -235,17 +245,19 @@ public final class LiveSession: @unchecked Sendable {
         cursor.stop()
         recorder = nil
         let duration = try await r.finish()
+        Log.record.info("Stopped after \(duration, format: .fixed(precision: 1)) s")
 
-        let displayID = screen.display?.id ?? CGMainDisplayID()
+        let area = screen.captureArea
         let screenSize = screenFrame.size ?? (1920, 1080)
         let log = EventLog(fps: r.fps, width: screenSize.0, height: screenSize.1,
-                           pointsWide: CGDisplayBounds(displayID).width, frames: cursorLog, cursors: cursor.images)
+                           pointsWide: area.width, frames: cursorLog, cursors: cursor.images)
         try cursor.saveImages(to: r.files.cursors)
         try r.files.save(log)
 
         let cam = FileManager.default.fileExists(atPath: r.files.camera.path) ? cameraFrame.size : nil
         let info = RecordingInfo(fps: r.fps, duration: duration, screenWidth: screenSize.0 & ~1,
-                                 screenHeight: screenSize.1 & ~1, cameraWidth: cam?.0, cameraHeight: cam?.1)
+                                 screenHeight: screenSize.1 & ~1, cameraWidth: cam?.0, cameraHeight: cam?.1,
+                                 systemAudioTrack: r.systemAudioTrack, micTrack: r.micTrack)
         var project = EditProject(name: r.files.folder.deletingPathExtension().lastPathComponent, recording: info,
                                   look: s.look)
         project.autoZoom(log)

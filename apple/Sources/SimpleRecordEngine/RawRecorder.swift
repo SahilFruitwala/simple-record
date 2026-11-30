@@ -14,8 +14,8 @@ final class RawRecorder: @unchecked Sendable {
     private let screen: MovieWriter
     private let camera: MovieWriter?
     private let queue = DispatchQueue(label: "record.write", qos: .userInitiated)
-    private let systemAudioTrack: Int?
-    private let micTrack: Int?
+    let systemAudioTrack: Int?
+    let micTrack: Int?
 
     private let lock = NSLock()
     private let start: CMTime

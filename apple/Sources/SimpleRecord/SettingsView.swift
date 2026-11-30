@@ -10,6 +10,7 @@ struct SettingsView: View {
         TabView {
             Tab("Recording", systemImage: "record.circle") { RecordingSettings() }
             Tab("Audio", systemImage: "waveform") { AudioSettings() }
+            Tab("Shortcuts", systemImage: "keyboard") { ShortcutSettings() }
         }
         .frame(width: 480)
         .scenePadding()
@@ -22,7 +23,15 @@ struct RecordingSettings: View {
     var body: some View {
         @Bindable var model = model
         Form {
-            if model.displays.count > 1 {
+            Picker("Record", selection: $model.settings.windowID) {
+                Text("The whole display").tag(UInt32?.none)
+                if !model.windows.isEmpty {
+                    Divider()
+                    ForEach(model.windows) { w in Text(w.label).lineLimit(1).tag(Optional(w.id)) }
+                }
+            }
+            .task { await model.refreshWindows() }
+            if model.displays.count > 1 && model.settings.windowID == nil {
                 Picker("Display", selection: $model.settings.displayID) {
                     Text("Main display").tag(UInt32?.none)
                     ForEach(model.displays) { d in
@@ -47,6 +56,7 @@ struct RecordingSettings: View {
                 Text(".mov").tag(Container.mov)
                 Text(".mp4").tag(Container.mp4)
             }
+            Toggle("Low-power preview (half the rate and resolution)", isOn: $model.settings.lowPowerPreview)
             LabeledContent("Save to") {
                 HStack {
                     Text(model.outputFolder.path(percentEncoded: false)).lineLimit(1).truncationMode(.middle)
@@ -88,5 +98,25 @@ struct AudioSettings: View {
         }
         .formStyle(.grouped)
         .disabled(model.status.recording)
+    }
+}
+
+struct ShortcutSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            LabeledContent("Start / stop recording") { HotkeyField(hotkey: $model.settings.hotkeys.record) }
+            LabeledContent("Pause / resume") { HotkeyField(hotkey: $model.settings.hotkeys.pause) }
+            if model.settings.hotkeys.hasConflict {
+                Label("Both actions have the same shortcut", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+            }
+            Text("These work while another app is in front. In the editor: Space plays, ⌘B splits, Delete removes the selection, the arrows step a frame.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
     }
 }

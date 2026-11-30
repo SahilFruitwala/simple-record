@@ -4,6 +4,14 @@ import Foundation
 import ScreenCaptureKit
 
 /// A display, as offered in the app.
+/// A window that can be recorded.
+public struct WindowInfo: Identifiable, Hashable, Sendable {
+    public var id: CGWindowID
+    public var app: String
+    public var title: String
+    public var label: String { title.isEmpty ? app : "\(app) — \(title)" }
+}
+
 public struct DisplayInfo: Identifiable, Hashable, Sendable {
     public var id: CGDirectDisplayID
     public var name: String
@@ -20,15 +28,17 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
     public struct Config: Sendable {
         public var displayID: CGDirectDisplayID?
+        /// Record this window instead of the display.
+        public var windowID: CGWindowID?
         public var fps: Int
         public var showCursor: Bool
         public var systemAudio: Bool
         public var microphone: Bool
         public var microphoneID: String?
 
-        public init(displayID: CGDirectDisplayID?, fps: Int, showCursor: Bool, systemAudio: Bool,
-                    microphone: Bool, microphoneID: String?) {
-            self.displayID = displayID; self.fps = fps; self.showCursor = showCursor
+        public init(displayID: CGDirectDisplayID?, windowID: CGWindowID? = nil, fps: Int, showCursor: Bool,
+                    systemAudio: Bool, microphone: Bool, microphoneID: String?) {
+            self.displayID = displayID; self.windowID = windowID; self.fps = fps; self.showCursor = showCursor
             self.systemAudio = systemAudio; self.microphone = microphone; self.microphoneID = microphoneID
         }
     }
@@ -43,6 +53,21 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private let videoQueue = DispatchQueue(label: "screen.video", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "screen.audio", qos: .userInteractive)
     public private(set) var display: DisplayInfo?
+    /// What's captured, in global points from the top left of the main
+    /// display (where the pointer is measured).
+    public private(set) var captureArea = CGRect(x: 0, y: 0, width: 1512, height: 982)
+
+    /// Windows that can be recorded (on screen, with a title or an app,
+    /// not SimpleRecord's own).
+    public static func windows() async throws -> [WindowInfo] {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let me = ProcessInfo.processInfo.processIdentifier
+        return content.windows
+            .filter { $0.windowLayer == 0 && $0.frame.width > 80 && $0.frame.height > 60
+                && $0.owningApplication?.processID != me && $0.owningApplication != nil }
+            .map { WindowInfo(id: $0.windowID, app: $0.owningApplication?.applicationName ?? "", title: $0.title ?? "") }
+            .sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
+    }
 
     public static func displays() async throws -> [DisplayInfo] {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -68,9 +93,18 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
             throw EngineError("No display to record")
         }
         let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        let filter = SCContentFilter(display: scDisplay, excludingApplications: me, exceptingWindows: [])
-
-        let (w, h) = Self.pixelSize(scDisplay.displayID, fallback: (scDisplay.width * 2, scDisplay.height * 2))
+        let filter: SCContentFilter
+        var (w, h) = Self.pixelSize(scDisplay.displayID, fallback: (scDisplay.width * 2, scDisplay.height * 2))
+        if let id = config.windowID, let window = content.windows.first(where: { $0.windowID == id }) {
+            filter = SCContentFilter(desktopIndependentWindow: window)
+            let scale = Double(filter.pointPixelScale)
+            w = Int((window.frame.width * scale).rounded()) & ~1
+            h = Int((window.frame.height * scale).rounded()) & ~1
+            captureArea = window.frame
+        } else {
+            filter = SCContentFilter(display: scDisplay, excludingApplications: me, exceptingWindows: [])
+            captureArea = CGDisplayBounds(scDisplay.displayID)
+        }
         let c = SCStreamConfiguration()
         c.width = w
         c.height = h

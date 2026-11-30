@@ -56,6 +56,23 @@ public struct Look: Codable, Hashable, Sendable {
 
     public init() {}
 
+    enum CodingKeys: String, CodingKey {
+        case scene, canvas, canvasChosen, pip, background, cursor, zoomLevel, shutterAngle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Look()
+        scene = c.decode(.scene, or: d.scene)
+        canvas = c.decode(.canvas, or: d.canvas)
+        canvasChosen = c.decode(.canvasChosen, or: d.canvasChosen)
+        pip = c.decode(.pip, or: d.pip)
+        background = c.decode(.background, or: d.background)
+        cursor = c.decode(.cursor, or: d.cursor)
+        zoomLevel = c.decode(.zoomLevel, or: d.zoomLevel)
+        shutterAngle = c.decode(.shutterAngle, or: d.shutterAngle)
+    }
+
     /// Values in range.
     public var normalized: Look {
         var l = self
@@ -113,10 +130,40 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public var cameraID: String?
     /// The display to record (CGDirectDisplayID), or nil for the main one.
     public var displayID: UInt32?
+    /// Record one window (CGWindowID) instead of a display.
+    public var windowID: UInt32?
 
     public var outputFolder: String?
+    /// Draw the preview at half the rate and resolution.
+    public var lowPowerPreview = false
+    public var hotkeys = Hotkeys()
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, camera, cameraID
+        case displayID, windowID, outputFolder, lowPowerPreview, hotkeys
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = RecorderSettings()
+        look = c.decode(.look, or: d.look)
+        fps = c.decode(.fps, or: d.fps)
+        longSide = c.decode(.longSide, or: d.longSide)
+        codec = c.decode(.codec, or: d.codec)
+        container = c.decode(.container, or: d.container)
+        systemAudio = c.decode(.systemAudio, or: d.systemAudio)
+        microphone = c.decode(.microphone, or: d.microphone)
+        microphoneID = c.decode(.microphoneID, or: nil)
+        camera = c.decode(.camera, or: d.camera)
+        cameraID = c.decode(.cameraID, or: nil)
+        displayID = c.decode(.displayID, or: nil)
+        windowID = c.decode(.windowID, or: nil)
+        outputFolder = c.decode(.outputFolder, or: nil)
+        lowPowerPreview = c.decode(.lowPowerPreview, or: d.lowPowerPreview)
+        hotkeys = c.decode(.hotkeys, or: d.hotkeys)
+    }
 
     public var normalized: RecorderSettings {
         var s = self
@@ -125,4 +172,52 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         s.look = s.look.normalized
         return s
     }
+}
+
+/// A global keyboard shortcut: a key (macOS virtual key code) and modifiers.
+public struct Hotkey: Codable, Hashable, Sendable {
+    public var keyCode: UInt16
+    public var command = false
+    public var shift = false
+    public var option = false
+    public var control = false
+
+    public init(keyCode: UInt16, command: Bool = false, shift: Bool = false, option: Bool = false, control: Bool = false) {
+        self.keyCode = keyCode; self.command = command; self.shift = shift; self.option = option; self.control = control
+    }
+
+    /// Shortcuts need at least one of ⌘, ⌥ or ⌃ (or a function key), or
+    /// they'd steal typing.
+    public var isUsable: Bool { command || option || control || Self.functionKeys.contains(keyCode) }
+
+    /// As macOS shows it, e.g. "⇧⌘R".
+    public var label: String {
+        (control ? "⌃" : "") + (option ? "⌥" : "") + (shift ? "⇧" : "") + (command ? "⌘" : "") + Self.keyName(keyCode)
+    }
+
+    static let functionKeys: Set<UInt16> = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+
+    /// ANSI key names by virtual key code.
+    public static func keyName(_ code: UInt16) -> String {
+        let names: [UInt16: String] = [
+            0: "A", 11: "B", 8: "C", 2: "D", 14: "E", 3: "F", 5: "G", 4: "H", 34: "I", 38: "J", 40: "K", 37: "L",
+            46: "M", 45: "N", 31: "O", 35: "P", 12: "Q", 15: "R", 1: "S", 17: "T", 32: "U", 9: "V", 13: "W", 7: "X",
+            16: "Y", 6: "Z", 29: "0", 18: "1", 19: "2", 20: "3", 21: "4", 23: "5", 22: "6", 26: "7", 28: "8", 25: "9",
+            122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9",
+            109: "F10", 103: "F11", 111: "F12", 49: "Space", 36: "↩", 53: "⎋", 51: "⌫", 48: "⇥",
+            123: "←", 124: "→", 125: "↓", 126: "↑", 27: "-", 24: "=", 33: "[", 30: "]", 41: ";", 39: "'",
+            43: ",", 47: ".", 44: "/", 42: "\\", 50: "`",
+        ]
+        return names[code] ?? "Key \(code)"
+    }
+}
+
+/// The global shortcuts, which work while another app is in front.
+public struct Hotkeys: Codable, Hashable, Sendable {
+    public var record: Hotkey? = Hotkey(keyCode: 15, command: true, shift: true)   // ⇧⌘R
+    public var pause: Hotkey? = Hotkey(keyCode: 35, command: true, shift: true)    // ⇧⌘P
+    public init() {}
+
+    /// Two actions on one shortcut.
+    public var hasConflict: Bool { record != nil && record == pause }
 }

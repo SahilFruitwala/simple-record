@@ -70,6 +70,10 @@ struct AppCommands: Commands {
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .disabled(!model.status.recording)
         }
+        CommandGroup(replacing: .help) {
+            Button("Report a Problem…") { model.reportProblem() }
+            Button("Permissions…") { model.showWelcome = true }
+        }
     }
 }
 
@@ -185,6 +189,7 @@ struct ContentView: View {
         }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: model.error)
         .onAppear { model.openProject = { url in openWindow(id: "editor", value: url) } }
+        .sheet(isPresented: $model.showWelcome) { WelcomeView().environment(model) }
         .preferredColorScheme(.dark)
     }
 }

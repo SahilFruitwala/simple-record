@@ -27,11 +27,15 @@ public struct RecordingInfo: Codable, Hashable, Sendable {
     public var screenHeight: Int
     public var cameraWidth: Int?
     public var cameraHeight: Int?
+    /// Which audio track of `screen.mov` holds what (nil when not recorded).
+    public var systemAudioTrack: Int?
+    public var micTrack: Int?
 
     public init(fps: Int, duration: Double, screenWidth: Int, screenHeight: Int, cameraWidth: Int? = nil,
-                cameraHeight: Int? = nil) {
+                cameraHeight: Int? = nil, systemAudioTrack: Int? = nil, micTrack: Int? = nil) {
         self.fps = fps; self.duration = duration; self.screenWidth = screenWidth; self.screenHeight = screenHeight
         self.cameraWidth = cameraWidth; self.cameraHeight = cameraHeight
+        self.systemAudioTrack = systemAudioTrack; self.micTrack = micTrack
     }
 
     public var hasCamera: Bool { cameraWidth != nil }
@@ -40,6 +44,18 @@ public struct RecordingInfo: Codable, Hashable, Sendable {
         guard let w = cameraWidth, let h = cameraHeight else { return 16.0 / 9.0 }
         return Double(w) / Double(max(h, 1))
     }
+}
+
+/// The sound of an edit.
+public struct AudioEdit: Codable, Hashable, Sendable {
+    /// 0-2 (1 as recorded).
+    public var systemVolume = 1.0
+    public var micVolume = 1.0
+    /// Use the cleaned-up microphone (`ProjectFiles.enhancedMic`): low cut,
+    /// voice isolation and gentle compression.
+    public var enhanceMic = false
+
+    public init() {}
 }
 
 /// A recording and everything done to it: the look, the zooms and the cuts.
@@ -55,6 +71,7 @@ public struct EditProject: Codable, Hashable, Sendable {
     public var zooms: [ZoomSegment]
     /// In order, not overlapping.
     public var clips: [Clip]
+    public var audio = AudioEdit()
 
     public init(name: String, recording: RecordingInfo, look: Look, zooms: [ZoomSegment] = []) {
         self.name = name
@@ -62,6 +79,20 @@ public struct EditProject: Codable, Hashable, Sendable {
         self.look = look
         self.zooms = zooms
         self.clips = [Clip(start: 0, end: recording.duration)]
+    }
+
+    enum CodingKeys: String, CodingKey { case version, name, recording, look, zooms, clips, audio }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = c.decode(.version, or: 1)
+        name = c.decode(.name, or: "Recording")
+        recording = try c.decode(RecordingInfo.self, forKey: .recording)
+        look = c.decode(.look, or: Look())
+        zooms = c.decode(.zooms, or: [])
+        clips = c.decode(.clips, or: [Clip(start: 0, end: recording.duration)])
+        audio = c.decode(.audio, or: AudioEdit())
+        if clips.isEmpty { clips = [Clip(start: 0, end: recording.duration)] }
     }
 
     // MARK: Time
@@ -168,6 +199,8 @@ public struct ProjectFiles: Sendable {
     public var camera: URL { folder.appendingPathComponent("camera.mov") }
     public var events: URL { folder.appendingPathComponent("events.json") }
     public var cursors: URL { folder.appendingPathComponent("cursors", isDirectory: true) }
+    /// The microphone cleaned up, made on demand.
+    public var enhancedMic: URL { folder.appendingPathComponent("mic-enhanced.m4a") }
     public func cursorImage(_ c: CursorImage) -> URL { cursors.appendingPathComponent(c.file) }
 
     /// `folder/name.simplerecord`, not overwriting anything.

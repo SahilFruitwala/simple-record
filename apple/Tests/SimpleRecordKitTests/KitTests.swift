@@ -255,3 +255,43 @@ final class VerticalTests: XCTestCase {
         XCTAssertEqual(zoomed.w, left.w / 2, accuracy: 1e-9)
     }
 }
+
+final class CompatibilityTests: XCTestCase {
+    func testOlderFilesStillDecode() throws {
+        // A project saved before sound settings and camera effects existed.
+        var p = EditProject(name: "old", recording: RecordingInfo(fps: 30, duration: 4, screenWidth: 1920, screenHeight: 1080),
+                            look: Look())
+        p.audio.micVolume = 0.5
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]
+        json["audio"] = nil
+        var look = json["look"] as! [String: Any]
+        var pip = look["pip"] as! [String: Any]
+        pip["effects"] = nil
+        look["pip"] = pip
+        look["cursor"] = nil
+        json["look"] = look
+        let q = try JSONDecoder().decode(EditProject.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(q.audio, AudioEdit(), "missing sound settings take the defaults")
+        XCTAssertEqual(q.look.pip.effects, CameraEffects())
+        XCTAssertEqual(q.look.cursor, CursorStyle())
+        XCTAssertEqual(q.clips.count, 1)
+
+        let settings = try JSONDecoder().decode(RecorderSettings.self, from: Data(#"{"fps": 30}"#.utf8))
+        XCTAssertEqual(settings.fps, 30)
+        XCTAssertEqual(settings.hotkeys, Hotkeys())
+    }
+
+    func testCameraEffectsReachTheLayer() {
+        var pip = PipSpec()
+        XCTAssertNil(SceneTemplate.screenCam.resolve(Env(w: 1920, h: 1080, screenAspect: 1.6, pip: pip)).layers[1].effects)
+        pip.effects.chromaKey = true
+        let cam = SceneTemplate.screenCam.resolve(Env(w: 1920, h: 1080, screenAspect: 1.6, pip: pip)).layers[1]
+        XCTAssertEqual(cam.effects?.chromaKey, true)
+    }
+
+    func testHotkeyLabels() {
+        XCTAssertEqual(Hotkeys().record?.label, "⇧⌘R")
+        XCTAssertFalse(Hotkey(keyCode: 15, shift: true).isUsable, "a bare letter would steal typing")
+        XCTAssertTrue(Hotkey(keyCode: 122).isUsable, "F1 alone is fine")
+    }
+}

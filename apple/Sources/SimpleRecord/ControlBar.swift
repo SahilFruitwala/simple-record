@@ -133,7 +133,9 @@ struct SourceChips: View {
         HStack(spacing: 6) {
             Chip(isOn: $model.settings.camera, symbol: "video.fill", offSymbol: "video.slash.fill", label: "Camera")
             Chip(isOn: $model.settings.microphone, symbol: "mic.fill", offSymbol: "mic.slash.fill", label: "Microphone")
+                .overlay(alignment: .bottom) { LevelMeter(level: model.settings.microphone ? model.status.micLevel : 0) }
             Chip(isOn: $model.settings.systemAudio, symbol: "speaker.wave.2.fill", offSymbol: "speaker.slash.fill", label: "System Audio")
+                .overlay(alignment: .bottom) { LevelMeter(level: model.settings.systemAudio ? model.status.systemLevel : 0) }
         }
         .disabled(model.status.recording)
     }
@@ -181,5 +183,26 @@ struct OutputBadge: View {
             .foregroundStyle(.secondary)
             .contentTransition(.numericText())
             .animation(.snappy, value: s.look.scene)
+    }
+}
+
+/// A thin level bar under a source chip: green, then yellow, red near 0 dBFS.
+struct LevelMeter: View {
+    let level: Float
+
+    var body: some View {
+        GeometryReader { geo in
+            Capsule()
+                .fill(LinearGradient(colors: [.green, .green, .yellow, .red], startPoint: .leading, endPoint: .trailing))
+                .mask(alignment: .leading) {
+                    Capsule().frame(width: geo.size.width * CGFloat(level))
+                }
+                .animation(.spring(response: 0.15, dampingFraction: 1), value: level)
+        }
+        .frame(height: 3)
+        .padding(.horizontal, 5)
+        .padding(.bottom, 2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

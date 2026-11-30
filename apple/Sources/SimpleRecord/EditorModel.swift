@@ -29,7 +29,12 @@ final class EditorModel {
 
     private var timeObserver: Any?
     private var rebuildTask: Task<Void, Never>?
-    private var compositionStructure: [Clip] = []
+    /// What the composition is built from: clips and sound (looks and zooms
+    /// only change how frames are drawn).
+    private struct Structure: Equatable { var clips: [Clip]; var audio: AudioEdit }
+    private var compositionStructure: Structure?
+    /// Progress of making the cleaned-up microphone.
+    var enhancing: Double?
 
     init(files: ProjectFiles) throws {
         self.files = files
@@ -91,7 +96,7 @@ final class EditorModel {
     /// state and redraw. Cuts and speed change the timeline: rebuild it.
     private func refresh() {
         box.current = ProjectRenderState(project: project, log: log, cursors: cursors, compositor: compositor)
-        if project.clips != compositionStructure || player.currentItem == nil
+        if structure != compositionStructure || player.currentItem == nil
             || player.currentItem?.videoComposition?.renderSize != renderSize {
             rebuild()
         } else if let item = player.currentItem, let v = item.videoComposition?.mutableCopy() as? AVVideoComposition {
@@ -100,11 +105,12 @@ final class EditorModel {
     }
 
     private var renderSize: CGSize { ProjectComposition.renderSize(project, longSide: 1920) }
+    private var structure: Structure { Structure(clips: project.clips, audio: project.audio) }
 
     private func rebuild() {
         rebuildTask?.cancel()
         let files = files, box = box, size = renderSize
-        compositionStructure = project.clips
+        compositionStructure = structure
         let keep = player.currentTime()
         let rate = player.rate
         rebuildTask = Task {
@@ -183,20 +189,60 @@ final class EditorModel {
         if selectedClip == id { selectedClip = nil }
     }
 
+    // MARK: Sound
+
+    /// Turns the cleaned-up microphone on, making it first if needed.
+    func setEnhanceMic(_ on: Bool) {
+        guard on, !FileManager.default.fileExists(atPath: files.enhancedMic.path) else {
+            edit(on ? "Enhance Microphone" : "Original Microphone") { $0.audio.enhanceMic = on }
+            return
+        }
+        guard let track = project.recording.micTrack else { error = "This recording has no microphone"; return }
+        enhancing = 0
+        let files = files
+        Task {
+            do {
+                try await MicEnhancer.enhance(files: files, micTrack: track) { p in
+                    Task { @MainActor in self.enhancing = p }
+                }
+                edit("Enhance Microphone") { $0.audio.enhanceMic = true }
+            } catch {
+                self.error = "Couldn't enhance the microphone: \(error.localizedDescription)"
+            }
+            enhancing = nil
+        }
+    }
+
     // MARK: Export
 
     func export(_ options: ProjectExporter.Options) {
         let url = files.exportURL(ext: options.codec == .prores || options.container == .mov ? "mov" : "mp4")
+        let files = files, box = box
+        run(to: url) { progress in
+            try await ProjectExporter.export(files: files, box: box, options: options, to: url, progress: progress)
+        }
+    }
+
+    func exportGIF() {
+        let url = files.exportURL(ext: "gif")
+        let files = files, box = box
+        run(to: url) { progress in
+            try await GIFExporter.export(files: files, box: box, to: url, progress: progress)
+        }
+    }
+
+    /// Runs an export, showing its progress and then the file.
+    private func run(to url: URL, _ job: @escaping (@escaping @Sendable (Double) -> Void) async throws -> Void) {
         exportProgress = 0
         exported = nil
-        let files = files, box = box
+        Log.export.info("Exporting \(url.lastPathComponent, privacy: .public)")
         Task {
             do {
-                try await ProjectExporter.export(files: files, box: box, options: options, to: url) { p in
-                    Task { @MainActor in self.exportProgress = p }
-                }
+                try await job { p in Task { @MainActor in self.exportProgress = p } }
                 exported = url
+            } catch is CancellationError {
             } catch {
+                Log.export.error("Export failed: \(error.localizedDescription, privacy: .public)")
                 self.error = error.localizedDescription
             }
             exportProgress = nil

@@ -190,8 +190,62 @@ struct CameraControls: View {
                 LabeledSlider(title: "Shadow", value: $pip.shadow, range: 0...1, format: .percent)
             }
             Toggle("Mirror", isOn: $pip.mirror)
+            CameraEffectsControls(effects: $pip.effects)
         }
         .controlSize(.small)
+    }
+}
+
+/// Green screen and color correction for the camera.
+struct CameraEffectsControls: View {
+    @Binding var effects: CameraEffects
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Green screen", isOn: $effects.chromaKey)
+            if effects.chromaKey {
+                HStack {
+                    Picker("Key", selection: $effects.keyColor) {
+                        Text("Green").tag(CameraEffects.green)
+                        Text("Blue").tag(CameraEffects.blue)
+                        if effects.keyColor != CameraEffects.green && effects.keyColor != CameraEffects.blue {
+                            Text("Custom").tag(effects.keyColor)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    ColorPicker("", selection: $effects.keyColor.color, supportsOpacity: false).labelsHidden()
+                }
+                LabeledSlider(title: "Similarity", value: $effects.similarity, range: 0...1, format: .percent)
+                LabeledSlider(title: "Smoothness", value: $effects.smoothness, range: 0...0.5, format: .percent)
+                LabeledSlider(title: "Spill", value: $effects.spill, range: 0...1, format: .percent)
+            }
+            DisclosureGroup("Color") {
+                VStack(alignment: .leading, spacing: 10) {
+                    LabeledSlider(title: "Brightness", value: $effects.brightness, range: -0.5...0.5, format: .signedPercent)
+                    LabeledSlider(title: "Contrast", value: $effects.contrast, range: 0.5...1.5, format: .percent)
+                    LabeledSlider(title: "Saturation", value: $effects.saturation, range: 0...2, format: .percent)
+                    if effects.correctsColor {
+                        Button("Reset") {
+                            withAnimation(.smooth) { effects.brightness = 0; effects.contrast = 1; effects.saturation = 1 }
+                        }
+                    }
+                }
+                .padding(.top, 6)
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: effects.chromaKey)
+    }
+}
+
+extension Binding where Value == RGB {
+    /// The color as a SwiftUI color, for `ColorPicker`.
+    var color: Binding<Color> {
+        Binding<Color>(get: { Color(wrappedValue) }, set: { c in
+            guard let n = NSColor(c).usingColorSpace(.sRGB) else { return }
+            wrappedValue = RGB(UInt8((n.redComponent * 255).rounded().clamped(0, 255)),
+                               UInt8((n.greenComponent * 255).rounded().clamped(0, 255)),
+                               UInt8((n.blueComponent * 255).rounded().clamped(0, 255)))
+        })
     }
 }
 
@@ -302,7 +356,7 @@ struct CursorControls: View {
 }
 
 struct LabeledSlider: View {
-    enum Format { case percent, pixels, degrees, times }
+    enum Format { case percent, signedPercent, pixels, degrees, times }
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -324,6 +378,7 @@ struct LabeledSlider: View {
     private var label: String {
         switch format {
         case .percent: "\(Int((value * 100).rounded()))%"
+        case .signedPercent: String(format: "%+d%%", Int((value * 100).rounded()))
         case .pixels: "\(Int(value.rounded())) px"
         case .degrees: "\(Int(value.rounded()))°"
         case .times: String(format: "%.2g×", value)

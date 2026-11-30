@@ -110,6 +110,8 @@ final class ProjectVideoCompositor: NSObject, AVVideoCompositing, @unchecked Sen
 public struct ProjectComposition: @unchecked Sendable {
     public let asset: AVComposition
     public let video: AVVideoComposition
+    /// Track volumes.
+    public let audioMix: AVAudioMix?
 
     /// The output size for `project` with its longest side `longSide`.
     public static func renderSize(_ project: EditProject, longSide: Int) -> CGSize {
@@ -129,10 +131,24 @@ public struct ProjectComposition: @unchecked Sendable {
         }
         let screenTrack = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!
         var sources: [(AVAssetTrack, AVMutableCompositionTrack)] = [(screenVideo, screenTrack)]
-        for a in try await screenAsset.loadTracks(withMediaType: .audio) {
-            if let t = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                sources.append((a, t))
+        var mixes: [AVMutableAudioMixInputParameters] = []
+        let audio = project.audio
+        let rec = project.recording
+        for (i, recorded) in try await screenAsset.loadTracks(withMediaType: .audio).enumerated() {
+            guard let t = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                continue
             }
+            var src = recorded
+            // The cleaned-up microphone, when it's made and wanted.
+            if i == rec.micTrack, audio.enhanceMic, FileManager.default.fileExists(atPath: files.enhancedMic.path),
+               let enhanced = try await AVURLAsset(url: files.enhancedMic).loadTracks(withMediaType: .audio).first {
+                src = enhanced
+            }
+            sources.append((src, t))
+            let volume = i == rec.micTrack ? audio.micVolume : i == rec.systemAudioTrack ? audio.systemVolume : 1
+            let p = AVMutableAudioMixInputParameters(track: t)
+            p.setVolume(Float(volume.clamped(0, 2)), at: .zero)
+            mixes.append(p)
         }
         var cameraTrack: AVMutableCompositionTrack?
         if project.recording.hasCamera, FileManager.default.fileExists(atPath: files.camera.path),
@@ -169,13 +185,16 @@ public struct ProjectComposition: @unchecked Sendable {
         video.renderSize = renderSize
         video.frameDuration = CMTime(value: 1, timescale: CMTimeScale(frameRate))
         video.instructions = instructions
-        return ProjectComposition(asset: comp, video: video)
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = mixes
+        return ProjectComposition(asset: comp, video: video, audioMix: mix)
     }
 
     /// A player item showing the edit, with speed changes keeping the pitch.
     public func playerItem() -> AVPlayerItem {
         let item = AVPlayerItem(asset: asset)
         item.videoComposition = video
+        item.audioMix = audioMix
         item.audioTimePitchAlgorithm = .spectral
         return item
     }
@@ -209,6 +228,7 @@ public enum ProjectExporter {
             throw EngineError("Can't export with \(options.codec.label)")
         }
         session.videoComposition = comp.video
+        session.audioMix = comp.audioMix
         session.audioTimePitchAlgorithm = .spectral
         try? FileManager.default.removeItem(at: url)
         let type: AVFileType = options.codec == .prores || options.container == .mov ? .mov : .mp4

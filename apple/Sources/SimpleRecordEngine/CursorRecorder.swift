@@ -55,30 +55,31 @@ public final class CursorRecorder {
         }
     }
 
-    /// The pointer now relative to `displayID` (0-1 from its top left), and
-    /// what happened since the last sample. Call once per frame.
-    public func sample(t: Double, displayID: CGDirectDisplayID) -> CursorSample {
-        updateImage()
+    /// The pointer now relative to `area` (global points from the top left
+    /// of the main display), 0-1 from the area's top left.
+    static func position(in area: CGRect) -> Point {
         let p = NSEvent.mouseLocation // global, bottom-left origin of the main display
         let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
-        let b = CGDisplayBounds(displayID)
-        let x = (p.x - b.minX) / max(b.width, 1)
-        let y = (mainHeight - p.y - b.minY) / max(b.height, 1)
-        let s = CursorSample(t: t, x: x, y: y, down: down || NSEvent.pressedMouseButtons & 1 != 0,
-                             click: clicks > 0, key: keys > 0, cursor: current)
+        return Point((p.x - area.minX) / max(area.width, 1), (mainHeight - p.y - area.minY) / max(area.height, 1))
+    }
+
+    private var isDown: Bool { down || NSEvent.pressedMouseButtons & 1 != 0 }
+
+    /// The pointer and what happened since the last sample. Call once per
+    /// frame.
+    public func sample(t: Double, area: CGRect) -> CursorSample {
+        updateImage()
+        let p = Self.position(in: area)
+        let s = CursorSample(t: t, x: p.x, y: p.y, down: isDown, click: clicks > 0, key: keys > 0, cursor: current)
         clicks = 0
         keys = 0
         return s
     }
 
     /// The pointer now, without consuming clicks (for the live preview).
-    public func peek(displayID: CGDirectDisplayID) -> CursorOverlay.Pose {
+    public func peek(area: CGRect) -> CursorOverlay.Pose {
         updateImage()
-        let p = NSEvent.mouseLocation
-        let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
-        let b = CGDisplayBounds(displayID)
-        return .init(at: Point((p.x - b.minX) / max(b.width, 1), (mainHeight - p.y - b.minY) / max(b.height, 1)),
-                     image: current, down: NSEvent.pressedMouseButtons & 1 != 0)
+        return .init(at: Self.position(in: area), image: current, down: isDown)
     }
 
     /// Registers the system pointer's image if it's new.

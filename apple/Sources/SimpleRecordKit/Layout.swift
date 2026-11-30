@@ -198,6 +198,52 @@ public struct Style: Codable, Hashable, Sendable {
     }
 }
 
+/// The camera's picture filters: a chroma key (green or blue screen) and
+/// color correction, applied on the GPU.
+public struct CameraEffects: Codable, Hashable, Sendable {
+    public var chromaKey = false
+    public var keyColor = RGB(0, 255, 0)
+    /// How far from the key color still counts as background (0-1).
+    public var similarity = 0.4
+    /// Width of the soft edge (0-1).
+    public var smoothness = 0.08
+    /// How much of the key color's tint is taken out of what's kept (0-1).
+    public var spill = 0.1
+    /// -1 to 1.
+    public var brightness = 0.0
+    /// 0 to 2 (1 leaves it).
+    public var contrast = 1.0
+    /// 0 to 2 (1 leaves it).
+    public var saturation = 1.0
+
+    public init() {}
+
+    public static let green = RGB(0, 255, 0)
+    public static let blue = RGB(0, 0, 255)
+
+    public var correctsColor: Bool { brightness != 0 || contrast != 1 || saturation != 1 }
+    public var isIdentity: Bool { !chromaKey && !correctsColor }
+
+    public var normalized: CameraEffects {
+        var e = self
+        e.similarity = e.similarity.clamped(0, 1)
+        e.smoothness = e.smoothness.clamped(0, 1)
+        e.spill = e.spill.clamped(0, 1)
+        e.brightness = e.brightness.clamped(-1, 1)
+        e.contrast = e.contrast.clamped(0, 2)
+        e.saturation = e.saturation.clamped(0, 2)
+        return e
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// The value for `key`, or `fallback` when it's missing or unreadable:
+    /// files saved by older versions still open.
+    public func decode<T: Decodable>(_ key: Key, or fallback: @autoclosure () -> T) -> T {
+        (try? decodeIfPresent(T.self, forKey: key)) ?? fallback()
+    }
+}
+
 /// The camera overlay of the picture-in-picture scenes.
 public struct PipSpec: Codable, Hashable, Sendable {
     /// Width as a fraction of the output width.
@@ -209,8 +255,27 @@ public struct PipSpec: Codable, Hashable, Sendable {
     public var borderColor: RGB = .white
     public var shadow: Double = 0.6
     public var mirror: Bool = true
+    public var effects = CameraEffects()
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case size, place, shape, roundness, border, borderColor, shadow, mirror, effects
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PipSpec()
+        size = c.decode(.size, or: d.size)
+        place = c.decode(.place, or: d.place)
+        shape = c.decode(.shape, or: d.shape)
+        roundness = c.decode(.roundness, or: d.roundness)
+        border = c.decode(.border, or: d.border)
+        borderColor = c.decode(.borderColor, or: d.borderColor)
+        shadow = c.decode(.shadow, or: d.shadow)
+        mirror = c.decode(.mirror, or: d.mirror)
+        effects = c.decode(.effects, or: d.effects)
+    }
 
     public var style: Style {
         Style(shape: shape, roundness: roundness, border: border, borderColor: borderColor, shadow: shadow)
@@ -328,11 +393,13 @@ public struct Placed: Hashable, Sendable {
     public var style: Style
     public var mirror: Bool
     public var opacity: Double
+    /// Picture filters (cameras).
+    public var effects: CameraEffects?
 
     public init(key: String, content: Content, rect: Rect, fit: Fit = .contain, style: Style = Style(),
-                mirror: Bool = false, opacity: Double = 1) {
+                mirror: Bool = false, opacity: Double = 1, effects: CameraEffects? = nil) {
         self.key = key; self.content = content; self.rect = rect; self.fit = fit
-        self.style = style; self.mirror = mirror; self.opacity = opacity
+        self.style = style; self.mirror = mirror; self.opacity = opacity; self.effects = effects
     }
 }
 
@@ -402,7 +469,8 @@ extension SceneTemplate {
             Placed(key: "screen", content: .screen, rect: r, fit: .contain, style: s)
         }
         func cam(_ r: Rect, _ fit: Fit, _ s: Style) -> Placed {
-            Placed(key: "camera", content: .camera, rect: r, fit: fit, style: s, mirror: pip.mirror)
+            Placed(key: "camera", content: .camera, rect: r, fit: fit, style: s, mirror: pip.mirror,
+                   effects: pip.effects.isIdentity ? nil : pip.effects.normalized)
         }
         func camStyle(_ r: Rect) -> Style {
             var s = rounded(r)

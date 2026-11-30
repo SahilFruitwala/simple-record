@@ -16,6 +16,7 @@ final class AppModel {
         didSet {
             guard settings != oldValue else { return }
             save()
+            if settings.hotkeys != oldValue.hotkeys { hotkeys?.register(settings.hotkeys) }
             if sourcesChanged(from: oldValue) && !status.recording {
                 Task { await restartSources() }
             } else {
@@ -30,6 +31,9 @@ final class AppModel {
 
     var status = LiveStatus()
     var displays: [DisplayInfo] = []
+    var windows: [WindowInfo] = []
+    var showWelcome = false
+    @ObservationIgnored private var hotkeys: GlobalHotkeys?
     var cameras: [DeviceInfoItem] = []
     var microphones: [DeviceInfoItem] = []
     var error: String?
@@ -68,7 +72,7 @@ final class AppModel {
     }
 
     private func sourcesChanged(from o: RecorderSettings) -> Bool {
-        settings.displayID != o.displayID || settings.fps != o.fps || settings.systemAudio != o.systemAudio
+        settings.displayID != o.displayID || settings.windowID != o.windowID || settings.fps != o.fps || settings.systemAudio != o.systemAudio
             || settings.microphone != o.microphone || settings.microphoneID != o.microphoneID
     }
 
@@ -83,8 +87,34 @@ final class AppModel {
         microphones = CameraCapture.microphones().map { DeviceInfoItem(id: $0.id, name: $0.name) }
         screenAccess = CGPreflightScreenCaptureAccess()
         startStatusTimer()
+        hotkeys = GlobalHotkeys { [weak self] action in
+            switch action {
+            case .record: self?.toggleRecording()
+            case .pause: if self?.status.recording == true { self?.togglePause() }
+            }
+        }
+        hotkeys?.register(settings.hotkeys)
+        showWelcome = !screenAccess || !UserDefaults.standard.bool(forKey: "welcomed")
+        Log.app.info("Launched; screen recording allowed: \(self.screenAccess)")
         guard screenAccess else { return }
         await restartSources()
+    }
+
+    func refreshWindows() async {
+        windows = (try? await ScreenCapture.windows()) ?? []
+    }
+
+    /// Saves a problem report (this run's log, the system and the settings)
+    /// to the Desktop and shows it.
+    func reportProblem() {
+        let settingsText = (try? JSONEncoder().encode(settings)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+        do {
+            let url = try Log.report(into: desktop, settings: settingsText)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            self.error = "Couldn't save the report: \(error.localizedDescription)"
+        }
     }
 
     func restartSources() async {

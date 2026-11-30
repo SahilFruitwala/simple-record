@@ -28,6 +28,9 @@ struct LayerUniforms {
     var taps: Int32
     var pass: Int32
     var footprint: Int32
+    var keyColor = SIMD4<Float>(0, 0, 0, 0)
+    var keyParams = SIMD4<Float>(0, 0, 0, 0)
+    var colorAdjust = SIMD4<Float>(0, 1, 1, 0)
 }
 
 struct BackgroundUniforms {
@@ -164,7 +167,7 @@ public final class Compositor: @unchecked Sendable {
         let style = p.style
         let unit = Double(size.y) / 1080 // borders are given at 1080p
         let blur = min(rClose.w, rClose.h) * 0.045
-        return LayerUniforms(
+        var u = LayerUniforms(
             rectOpen: v4(rOpen), rectClose: v4(rClose), uvOpen: v4(uvOpen), uvClose: v4(uvClose),
             color: fill, borderColor: color(style.borderColor),
             shadowColor: SIMD4<Float>(0, 0, 0, Float(0.6 * style.shadow.clamped(0, 1))),
@@ -178,6 +181,16 @@ public final class Compositor: @unchecked Sendable {
             shape: style.shape.shaderIndex, content: content,
             mirror: p.mirror && p.content == .camera ? 1 : 0,
             taps: Int32(taps), pass: 0, footprint: footprint)
+        if let e = p.effects, content == 0 {
+            if e.chromaKey {
+                u.keyColor = SIMD4<Float>(color(e.keyColor).x, color(e.keyColor).y, color(e.keyColor).z, 1)
+                u.keyParams = SIMD4<Float>(Float(e.similarity), Float(e.smoothness), Float(e.spill), 0)
+            }
+            if e.correctsColor {
+                u.colorAdjust = SIMD4<Float>(Float(e.brightness), Float(e.contrast), Float(e.saturation), 1)
+            }
+        }
+        return u
     }
 
     /// Motion blur taps from how far anything moves in output pixels during

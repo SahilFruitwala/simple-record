@@ -11,18 +11,26 @@ import SwiftUI
 /// file.
 struct PreviewView: NSViewRepresentable {
     let session: LiveSession
+    var lowPower = false
 
     func makeNSView(context: Context) -> MetalPreviewView {
         MetalPreviewView(session: session)
     }
 
-    func updateNSView(_ view: MetalPreviewView, context: Context) {}
+    func updateNSView(_ view: MetalPreviewView, context: Context) {
+        view.lowPower = lowPower
+    }
 }
 
 final class MetalPreviewView: NSView {
     let session: LiveSession
     private let metalLayer = CAMetalLayer()
     private var link: CADisplayLink?
+    private var tick = 0
+    /// Half the rate and resolution.
+    var lowPower = false {
+        didSet { if lowPower != oldValue { updateDrawableSize() } }
+    }
 
     init(session: LiveSession) {
         self.session = session
@@ -64,7 +72,7 @@ final class MetalPreviewView: NSView {
     }
 
     private func updateDrawableSize() {
-        let scale = window?.backingScaleFactor ?? 2
+        let scale = lowPower ? 1 : window?.backingScaleFactor ?? 2
         metalLayer.contentsScale = scale
         let w = max(1, (bounds.width * scale).rounded()), h = max(1, (bounds.height * scale).rounded())
         metalLayer.drawableSize = CGSize(width: w, height: h)
@@ -72,6 +80,8 @@ final class MetalPreviewView: NSView {
 
     @objc private func step(_ link: CADisplayLink) {
         guard let window, window.occlusionState.contains(.visible), bounds.width > 1 else { return }
+        tick &+= 1
+        if lowPower && tick % 2 == 1 { return }
         session.renderPreview(into: metalLayer)
     }
 
@@ -90,7 +100,7 @@ struct PreviewStage: View {
             let aspect = model.previewAspect
             let size = fitted(aspect: aspect, in: geo.size)
             ZStack {
-                PreviewView(session: model.session)
+                PreviewView(session: model.session, lowPower: model.settings.lowPowerPreview)
                     .frame(width: size.width, height: size.height)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay {
