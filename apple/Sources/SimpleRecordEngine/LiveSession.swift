@@ -20,6 +20,20 @@ final class LatestFrame: @unchecked Sendable {
     }
 }
 
+/// The inputs of one preview frame, compared by identity.
+private struct PreviewKey: Equatable {
+    var screen: CVPixelBuffer?
+    var camera: CVPixelBuffer?
+    var pose: CursorOverlay.Pose
+    var drawable: CGSize
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.screen === b.screen && a.camera === b.camera && a.drawable == b.drawable
+            && a.pose.at == b.pose.at && a.pose.image == b.pose.image
+            && a.pose.presence == b.pose.presence && a.pose.down == b.pose.down
+    }
+}
+
 /// What the live session reports to the app.
 public struct LiveStatus: Sendable, Equatable {
     public var recording = false
@@ -63,8 +77,17 @@ public final class LiveSession: @unchecked Sendable {
     private var sceneLog: [SceneChange] = []
     private var recordedLook: Look?
     private var hasCamera = false
-    private var size = (w: 1920.0, h: 1080.0)
+    private var size = (w: 1920.0, h: 1080.0) {
+        didSet { sizeLock.withLock { sizeCopy = size } }
+    }
+    /// `size` for other threads, so the status poll never waits on the render queue.
+    private let sizeLock = NSLock()
+    private var sizeCopy = (w: 1920.0, h: 1080.0)
     private var previewInFlight = false
+    /// What the last preview frame showed; an identical, settled frame is skipped.
+    private var lastPreview: PreviewKey?
+    /// Video or feed layers change every frame, so the preview never idles with them.
+    private var hasMovingLayers = false
     private var cursor2D = SpringPoint(.center)
     private var focus2D = SpringPoint(.center, params: ProjectMotion.focusSpring)
     private var lastPoseTime: Double?
@@ -139,10 +162,14 @@ public final class LiveSession: @unchecked Sendable {
             if let prev = sceneLog.last, t - prev.time < sceneTransition { sceneLog.removeLast() }
             sceneLog.append(SceneChange(time: t, scene: s.look.scene, pip: s.look.pip))
         }
-        videoPlayers.play(OverlayLayer.videoPaths(s.look.overlays))
-        feeds.run(OverlayLayer.feedKeys(s.look.overlays), mainCameraID: camera.deviceID)
+        let videoPaths = OverlayLayer.videoPaths(s.look.overlays)
+        let feedKeys = OverlayLayer.feedKeys(s.look.overlays)
+        videoPlayers.play(videoPaths)
+        feeds.run(feedKeys, mainCameraID: camera.deviceID)
         renderQueue.async { [self] in
             look = s.look
+            hasMovingLayers = !videoPaths.isEmpty || !feedKeys.isEmpty
+            lastPreview = nil
             self.hasCamera = hasCamera
             let (w, h) = outputSize(canvas: look.canvas, sourceW: Double(screenSize.0), sourceH: Double(screenSize.1),
                                     longSide: 1920)
@@ -156,7 +183,7 @@ public final class LiveSession: @unchecked Sendable {
     }
 
     /// The preview's frame size (aspect).
-    public var previewSize: (Double, Double) { renderQueue.sync { size } }
+    public var previewSize: (Double, Double) { sizeLock.withLock { sizeCopy } }
 
     // MARK: Preview
 
@@ -171,7 +198,16 @@ public final class LiveSession: @unchecked Sendable {
         let textures = cursor.textures
         let target = Unchecked(layer)
         renderQueue.async { [self] in
-            guard !previewInFlight, let drawable = target.value.nextDrawable() else { return }
+            guard !previewInFlight else { return }
+            // Nothing new to show (no new screen or camera frame, pointer still,
+            // scene settled): keep the last frame instead of redrawing it at 120 Hz.
+            let key = PreviewKey(screen: screenFrame.value, camera: cameraFrame.value, pose: pose,
+                                 drawable: target.value.drawableSize)
+            let idle = animator.isSettled && cursor2D.isSettled && focus2D.isSettled
+                && liveAnnouncement == nil && !hasMovingLayers
+            if idle, let last = lastPreview, last == key { return }
+            guard let drawable = target.value.nextDrawable() else { return }
+            lastPreview = key
             let (snap, frame) = composeNow(pose: pose, images: images, pointsWide: pointsWide, textures: textures)
             guard let cb = metal.queue.makeCommandBuffer() else { return }
             compositor.encode(snap, textures: frame, into: drawable.texture, commandBuffer: cb)

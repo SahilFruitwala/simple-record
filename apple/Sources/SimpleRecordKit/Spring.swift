@@ -197,6 +197,8 @@ public struct SpringPoint: Hashable, Sendable {
 
     public var value: Point { Point(x.value, y.value) }
 
+    public var isSettled: Bool { x.isSettled && y.isSettled }
+
     public var params: SpringParams {
         get { x.params }
         set { x.params = newValue; y.params = newValue }
