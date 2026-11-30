@@ -25,7 +25,14 @@ struct LookInspector: View {
                 InspectorSection("Camera") { CameraControls(pip: $look.pip, hasPip: look.scene.hasPip, cameras: cameras, cameraID: $cameraID) }
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
-            InspectorSection("Style") { StyleControls(background: $look.background, scene: look.scene) }
+            InspectorSection("Style") {
+                VStack(alignment: .leading, spacing: 12) {
+                    StyleControls(background: $look.background, scene: look.scene)
+                    if look.scene.usesScreenLayer {
+                        DevicePicker(device: $look.device)
+                    }
+                }
+            }
             InspectorSection("Layers") { OverlayControls(overlays: $look.overlays, feeds: feeds) }
             InspectorSection("Pointer") { CursorControls(cursor: $look.cursor) }
             InspectorSection("Motion") {
@@ -443,6 +450,35 @@ struct PlacementPicker: View {
                 }
                 .buttonStyle(.plain)
                 .help(label)
+            }
+        }
+    }
+}
+
+/// Window, browser or laptop chrome around the screen.
+struct DevicePicker: View {
+    @Binding var device: DeviceFrame
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Frame").font(.callout)
+            HStack(spacing: 6) {
+                ForEach(DeviceFrame.allCases) { d in
+                    let on = device == d
+                    Button {
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { device = d }
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: d.symbol).font(.system(size: 13))
+                            Text(d.label).font(.system(size: 9.5))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(on ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.05),
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(d.label)
+                }
             }
         }
     }

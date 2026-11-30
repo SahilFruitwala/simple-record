@@ -361,3 +361,23 @@ final class SRTTests: XCTestCase {
         XCTAssertEqual(SRTHandshake.decode(h.encode()), h)
     }
 }
+
+final class DeviceFrameTests: XCTestCase {
+    func testFramesWrapTheScreenInside() {
+        for device in DeviceFrame.allCases where device != .none {
+            var look = Look()
+            look.scene = .screen
+            look.background.inset = 0.06
+            let plain = look.frame(w: 1920, h: 1080, screenAspect: 16.0 / 10, camAspect: 16.0 / 9, hasCamera: false)
+            look.device = device
+            let f = look.frame(w: 1920, h: 1080, screenAspect: 16.0 / 10, camAspect: 16.0 / 9, hasCamera: false)
+            let before = plain.screenLayer!.rect, after = f.screenLayer!.rect
+            XCTAssertGreaterThan(f.layers.count, plain.layers.count, "\(device)")
+            XCTAssertGreaterThanOrEqual(after.y, before.y - 0.5, "\(device)")
+            XCTAssertLessThanOrEqual(after.y + after.h, before.y + before.h + 0.5, "\(device)")
+            // Chrome sits behind the screen, buttons above it.
+            let si = f.layers.firstIndex { $0.content == .screen }!
+            XCTAssertTrue(f.layers[..<si].allSatisfy { $0.key.hasPrefix("device-") || $0.key == "screen" })
+        }
+    }
+}

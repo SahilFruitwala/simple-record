@@ -55,11 +55,13 @@ public struct Look: Codable, Hashable, Sendable {
     public var shutterAngle = 180.0
     /// Pictures, text and colour drawn over the scene, bottom first.
     public var overlays: [OverlayLayer] = []
+    /// Chrome around the screen.
+    public var device: DeviceFrame = .none
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case scene, canvas, canvasChosen, pip, background, cursor, zoomLevel, shutterAngle, overlays
+        case scene, canvas, canvasChosen, pip, background, cursor, zoomLevel, shutterAngle, overlays, device
     }
 
     public init(from decoder: Decoder) throws {
@@ -74,6 +76,7 @@ public struct Look: Codable, Hashable, Sendable {
         zoomLevel = c.decode(.zoomLevel, or: d.zoomLevel)
         shutterAngle = c.decode(.shutterAngle, or: d.shutterAngle)
         overlays = c.decode(.overlays, or: [])
+        device = c.decode(.device, or: .none)
     }
 
     /// Values in range.
@@ -112,7 +115,7 @@ public struct Look: Codable, Hashable, Sendable {
     /// The scene resolved for a `w`x`h` frame.
     public func frame(w: Double, h: Double, screenAspect: Double, camAspect: Double, hasCamera: Bool) -> Frame {
         let env = Env(w: w, h: h, screenAspect: screenAspect, camAspect: camAspect, pip: pip, background: background)
-        return (hasCamera ? scene : .screen).resolve(env).adding(overlays, w: w, h: h)
+        return (hasCamera ? scene : .screen).resolve(env).wrapping(screenIn: device, w: w, h: h).adding(overlays, w: w, h: h)
     }
 }
 

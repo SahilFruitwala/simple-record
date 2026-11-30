@@ -97,6 +97,7 @@ final class AppModel {
     /// Most recent first; only projects that still exist.
     private(set) var recentProjects: [URL] = []
     private var statusTimer: Timer?
+    @ObservationIgnored private var diskTick = 0
 
     init() {
         if let data = UserDefaults.standard.data(forKey: "settings.v2"),
@@ -213,6 +214,8 @@ final class AppModel {
                 guard let self else { return }
                 let s = self.session.status
                 if s != self.status { self.status = s }
+                self.diskTick += 1
+                if self.diskTick % 50 == 0 { self.checkDisk() }
             }
         }
         RunLoop.main.add(t, forMode: .common)
@@ -257,6 +260,10 @@ final class AppModel {
             error = screenAccess ? "The screen isn't being captured yet" : "SimpleRecord needs Screen Recording permission"
             return
         }
+        if let free = freeSpace, free < 2_000_000_000 {
+            error = "Not enough free disk space to record (less than 2 GB)"
+            return
+        }
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
         do {
@@ -273,14 +280,40 @@ final class AppModel {
     }
 
     func stop() {
-        Task {
-            do {
-                let files = try await session.stopRecording(settings)
-                noteRecent(files.folder)
-                openProject?(files.folder)
-            } catch {
-                self.error = error.localizedDescription
-            }
+        Task { await finishRecording(open: true) }
+    }
+
+    /// Stops and finishes the files; opens the editor unless quitting.
+    func finishRecording(open: Bool) async {
+        do {
+            let files = try await session.stopRecording(settings)
+            noteRecent(files.folder)
+            if open { openProject?(files.folder) }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Before quitting: finish a running recording so it isn't lost, and
+    /// end a stream cleanly.
+    func prepareToQuit() async {
+        if session.streaming { session.stopStream() }
+        if status.recording { await finishRecording(open: false) }
+    }
+
+    /// Free space on the output volume, in bytes.
+    private var freeSpace: Int64? {
+        let v = try? outputFolder.deletingLastPathComponent()
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return v?.volumeAvailableCapacityForImportantUsage
+    }
+
+    /// Ends a recording cleanly before the disk fills (checked with the status).
+    private func checkDisk() {
+        guard status.recording, let free = freeSpace else { return }
+        if free < 1_000_000_000 {
+            error = "Stopped recording: less than 1 GB free on the disk"
+            stop()
         }
     }
 

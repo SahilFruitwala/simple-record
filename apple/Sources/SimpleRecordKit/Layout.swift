@@ -66,6 +66,9 @@ public enum SceneTemplate: String, Codable, CaseIterable, Identifiable, Sendable
     public var usesScreen: Bool { self != .cam }
     /// The camera is a draggable overlay styled by `PipSpec`.
     public var hasPip: Bool { self == .screenCam || self == .presenter }
+    /// Shows the screen (so it can wear a device frame).
+    public var usesScreenLayer: Bool { self != .cam }
+
     public var suggestedCanvas: Canvas? { self == .vertical ? .portrait : nil }
 }
 

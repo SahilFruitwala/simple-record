@@ -12,7 +12,10 @@ struct SimpleRecordApp: App {
         Window("SimpleRecord", id: "main") {
             ContentView()
                 .environment(model)
-                .task { await model.launch() }
+                .task {
+                    AppDelegate.model = model
+                    await model.launch()
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 760)
@@ -39,6 +42,19 @@ struct SimpleRecordApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set by the app so quitting can finish a recording first.
+    @MainActor static var model: AppModel?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model = MainActor.assumeIsolated({ Self.model }),
+              MainActor.assumeIsolated({ model.status.recording || model.session.streaming }) else { return .terminateNow }
+        Task { @MainActor in
+            await model.prepareToQuit()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()

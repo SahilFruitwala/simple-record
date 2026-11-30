@@ -124,11 +124,11 @@ moved (1 to 24); a still layer takes one.
 | 1 | Kit, engine, recording window, editor with timeline (clips, split, speed, zooms: move, resize, level, follow pointer), pointer re-rendering with smoothing and ripples, motion blur, style, undo, export. CI builds and tests on macOS. | Done (builds and tests in CI; not yet used on a Mac) |
 | 2 | Vertical split whose screen crop follows the pointer, background images and blur, trim handles on clips, editor shortcuts (Delete, arrows, Space, ⌘B), recent projects, no concurrency warnings. | Done (same) |
 | 2c | Live layout changes while recording: each switch is saved with its time (`EditProject.sceneChanges`) and glides over 0.5 s in the editor and export. | Done (unit-tested; not yet used on a Mac) |
-| 2b | Camera pinned to the top or bottom edge on landscape frames (done), device frames (needs artwork). | Partly done |
+| 2b | Camera pinned to the top or bottom edge on landscape frames, device frames (window, browser, laptop, drawn from shapes). | Done |
 | 3 | Blur regions, captions (Speech framework, on device; .srt export), mic enhancement (voice isolation, noise gate), mic monitoring, background music (loop, fade), webcam background removal (Vision person segmentation). | Done (unit-tested; not yet used on a Mac) |
 | 4 | Overlay layers: text, picture, colour, looping video, other cameras and displays, web pages (live and recorded) (done: Look › Layers). Studio mode: edit Next, then Go Live (done). Announcements: lower third and full screen, text, picture or countdown, live and kept in the recording (done). Region capture (done: File › Record Area…, ⇧⌘A; Settings › Area) and window capture (done), multiple cameras, custom scenes with image/text layers, announcements. | |
 | 5 | Live: replay buffer (done: shared H.264 encode of the composed output, save last 15 s–5 min, ⇧⌘S), RTMP and RTMPS streaming (done, key in the keychain; checked against an ffmpeg RTMP server), SRT with MPEG-TS and AES (done, checked against ffmpeg libsrt, plain and encrypted). Not ported: WHIP (needs a WebRTC stack)./SRT/WHIP streaming (port of `zerorec/src/live`). | |
-| 6 | Parity check against the Rust app, then remove it, `zerorec/` and `vendor/`, and move release to the Swift build. | |
+| 6 | Parity check against the Rust app (see PARITY.md), then remove it, `zerorec/` and `vendor/`, and move release to the Swift build. | |
 
 Until phase 6 both apps live in the repository; the Rust app keeps building and
 releasing as it does now.
