@@ -6,6 +6,7 @@ import Foundation
 public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
     public enum Kind: Codable, Hashable, Sendable {
         case image(path: String)
+        case video(path: String)
         case text(String, color: RGB)
         case color(RGB)
     }
@@ -29,7 +30,7 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
 
     public var label: String {
         switch kind {
-        case .image(let path): URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        case .image(let path), .video(let path): URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         case .text(let s, _): s.isEmpty ? "Text" : s
         case .color: "Colour"
         }
@@ -38,6 +39,7 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
     public var symbol: String {
         switch kind {
         case .image: "photo"
+        case .video: "film"
         case .text: "textformat"
         case .color: "square.fill"
         }
@@ -52,6 +54,19 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
         OverlayLayer(kind: .image(path: path), x: 0.82, y: 0.05, width: 0.13, height: 0.13)
     }
 
+    public static func newVideo(_ path: String) -> OverlayLayer {
+        OverlayLayer(kind: .video(path: path), x: 0.7, y: 0.06, width: 0.25, height: 0.25)
+    }
+
+    /// Movie files this look's overlays play.
+    public static func videoPaths(_ overlays: [OverlayLayer]) -> [String] {
+        var seen = Set<String>()
+        return overlays.compactMap { l in
+            guard !l.hidden, case .video(let p) = l.kind, seen.insert(p).inserted else { return nil }
+            return p
+        }
+    }
+
     public static func newColor() -> OverlayLayer {
         var l = OverlayLayer(kind: .color(RGB(20, 20, 24)), x: 0, y: 0.88, width: 1, height: 0.12)
         l.opacity = 0.8
@@ -61,6 +76,7 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
     var content: Content {
         switch kind {
         case .image(let path): .image(path: path)
+        case .video(let path): .video(path: path)
         case .text(let s, let c): .text(s, color: c)
         case .color(let c): .color(c)
         }

@@ -21,6 +21,7 @@ struct OverlayControls: View {
             Menu {
                 Button("Text") { add(.newText()) }
                 Button("Picture…") { choosePicture() }
+                Button("Video…") { chooseVideo() }
                 Button("Colour Block") { add(.newColor()) }
             } label: {
                 Label("Add Layer", systemImage: "plus")
@@ -81,6 +82,14 @@ struct OverlayControls: View {
         overlays.swapAt(i, j)
     }
 
+    private func chooseVideo() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie]
+        panel.canChooseDirectories = false
+        panel.message = "Choose a video to loop as a layer (muted)"
+        if panel.runModal() == .OK, let url = panel.url { add(.newVideo(url.path)) }
+    }
+
     private func choosePicture() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
@@ -102,7 +111,7 @@ struct OverlayEditor: View {
                 colorRow(c) { layer.kind = .text(s, color: $0) }
             case .color(let c):
                 colorRow(c) { layer.kind = .color($0) }
-            case .image(let path):
+            case .image(let path), .video(let path):
                 Text(URL(fileURLWithPath: path).lastPathComponent)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }

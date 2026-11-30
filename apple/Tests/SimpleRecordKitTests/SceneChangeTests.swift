@@ -198,3 +198,21 @@ final class AnnounceTests: XCTestCase {
         XCTAssertTrue(p.announcements[0].layers(at: 6, w: 1920, h: 1080).isEmpty)
     }
 }
+
+final class VideoLayerTests: XCTestCase {
+    func testVideoPathsAreUniqueAndSkipHidden() {
+        var hidden = OverlayLayer.newVideo("/b.mov")
+        hidden.hidden = true
+        let paths = OverlayLayer.videoPaths([.newVideo("/a.mov"), .newText(), .newVideo("/a.mov"), hidden])
+        XCTAssertEqual(paths, ["/a.mov"])
+    }
+
+    func testVideoLayerIsPlacedAsVideoContent() {
+        var look = Look()
+        look.scene = .screen
+        look.overlays = [.newVideo("/a.mov")]
+        let f = look.frame(w: 1920, h: 1080, screenAspect: 16.0 / 9, camAspect: 16.0 / 9, hasCamera: false)
+        XCTAssertEqual(f.layers.last?.content, .video(path: "/a.mov"))
+        XCTAssertEqual(f.layers.last?.fit, .contain)
+    }
+}

@@ -52,6 +52,7 @@ public final class LiveSession: @unchecked Sendable {
     // Render queue state.
     private let renderQueue = DispatchQueue(label: "live.render", qos: .userInteractive)
     private let animator = SceneAnimator()
+    private let videoPlayers = VideoLayerPlayers()
     private var look = Look()
     /// The announcement on screen, timed on the host clock (render queue).
     private var liveAnnouncement: ShownAnnouncement?
@@ -133,6 +134,7 @@ public final class LiveSession: @unchecked Sendable {
             if let prev = sceneLog.last, t - prev.time < sceneTransition { sceneLog.removeLast() }
             sceneLog.append(SceneChange(time: t, scene: s.look.scene, pip: s.look.pip))
         }
+        videoPlayers.play(OverlayLayer.videoPaths(s.look.overlays))
         renderQueue.async { [self] in
             look = s.look
             self.hasCamera = hasCamera
@@ -178,7 +180,8 @@ public final class LiveSession: @unchecked Sendable {
             var cam = cameraFrame.value
             if let c = cam, look.pip.effects.removeBackground { cam = FrameFilters.shared.cutOut(c) ?? c }
             let frame = FrameTextures(metal: metal, screen: screenFrame.value, camera: cam, cursors: textures,
-                                      background: BackgroundImages.shared.texture(for: look.background, aspect: size.w / size.h))
+                                      background: BackgroundImages.shared.texture(for: look.background, aspect: size.w / size.h),
+                                      videos: videoPlayers.frames())
             guard let cb = metal.queue.makeCommandBuffer() else { return }
             compositor.encode(snap, textures: frame, into: drawable.texture, commandBuffer: cb)
             previewInFlight = true

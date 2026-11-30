@@ -414,6 +414,8 @@ public enum Content: Codable, Hashable, Sendable {
     case camera
     case color(RGB)
     case image(path: String)
+    /// A movie file, looping (an overlay layer).
+    case video(path: String)
     case text(String, color: RGB)
     /// The pointer, drawn from the recorded cursor images (by index).
     case cursor(Int)

@@ -135,7 +135,7 @@ public final class Compositor: @unchecked Sendable {
         var fill = SIMD4<Float>(0, 0, 0, 1)
 
         switch p.content {
-        case .screen, .camera:
+        case .screen, .camera, .video:
             guard let source else { return nil }
             content = 0
             let sa = source.aspect

@@ -50,20 +50,24 @@ final class ClipInstruction: NSObject, AVVideoCompositionInstructionProtocol, @u
 
     let screenTrack: CMPersistentTrackID
     let cameraTrack: CMPersistentTrackID?
+    /// Video layers' tracks, by file path.
+    let videoTracks: [String: CMPersistentTrackID]
     /// Recording time at the clip's start, and its speed.
     let sourceStart: Double
     let speed: Double
     let box: ProjectRenderBox
 
     init(timeRange: CMTimeRange, screenTrack: CMPersistentTrackID, cameraTrack: CMPersistentTrackID?,
-         sourceStart: Double, speed: Double, box: ProjectRenderBox) {
+         videoTracks: [String: CMPersistentTrackID] = [:], sourceStart: Double, speed: Double, box: ProjectRenderBox) {
         self.timeRange = timeRange
         self.screenTrack = screenTrack
         self.cameraTrack = cameraTrack
+        self.videoTracks = videoTracks
         self.sourceStart = sourceStart
         self.speed = speed
         self.box = box
-        requiredSourceTrackIDs = ([screenTrack] + (cameraTrack.map { [$0] } ?? [])).map { NSNumber(value: $0) }
+        requiredSourceTrackIDs = ([screenTrack] + (cameraTrack.map { [$0] } ?? []) + Array(videoTracks.values))
+            .map { NSNumber(value: $0) }
     }
 
     func sourceTime(_ output: CMTime) -> Double {
@@ -111,7 +115,8 @@ final class ProjectVideoCompositor: NSObject, AVVideoCompositing, @unchecked Sen
                                      camera: camera,
                                      cursors: state.cursors,
                                      background: BackgroundImages.shared.texture(for: project.look.background,
-                                                                                 aspect: Double(size.width / size.height)))
+                                                                                 aspect: Double(size.width / size.height)),
+                                     videos: ins.videoTracks.compactMapValues { request.sourceFrame(byTrackID: $0) })
         let job = Unchecked((request, out))
         state.compositor.render(snap, textures: textures, into: out) {
             job.value.0.finish(withComposedVideoFrame: job.value.1)
@@ -184,6 +189,16 @@ public struct ProjectComposition: @unchecked Sendable {
             sources.append((cam, t))
         }
 
+        // Video layers: one looping track each, laid over the finished timeline below.
+        var videoLayers: [(AVAssetTrack, AVMutableCompositionTrack, String)] = []
+        for path in OverlayLayer.videoPaths(project.look.overlays) where FileManager.default.fileExists(atPath: path) {
+            if let v = try await open(URL(fileURLWithPath: path)).loadTracks(withMediaType: .video).first,
+               let t = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                videoLayers.append((v, t, path))
+            }
+        }
+        let videoTracks = Dictionary(uniqueKeysWithValues: videoLayers.map { ($0.2, $0.1.trackID) })
+
         let timescale: CMTimeScale = 600
         func time(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: timescale) }
         var at = CMTime.zero
@@ -202,8 +217,19 @@ public struct ProjectComposition: @unchecked Sendable {
             }
             instructions.append(ClipInstruction(timeRange: CMTimeRange(start: at, duration: scaled),
                                                 screenTrack: screenTrack.trackID, cameraTrack: cameraTrack?.trackID,
-                                                sourceStart: clip.start, speed: clip.speed, box: box))
+                                                videoTracks: videoTracks, sourceStart: clip.start, speed: clip.speed, box: box))
             at = at + scaled
+        }
+
+        for (src, dst, _) in videoLayers {
+            let r = try await src.load(.timeRange)
+            guard r.duration.seconds > 0.05 else { continue }
+            var cursor = CMTime.zero
+            while cursor < at {
+                let n = min(r.duration, at - cursor)
+                try dst.insertTimeRange(CMTimeRange(start: r.start, duration: n), of: src, at: cursor)
+                cursor = cursor + n
+            }
         }
 
         // Music under the whole edit: looped to fill it, faded out at the end.

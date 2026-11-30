@@ -68,16 +68,20 @@ public final class CursorTextures: @unchecked Sendable {
 public final class FrameTextures: TextureProvider {
     private var screen: SourceTexture?
     private var camera: SourceTexture?
+    private var videos: [String: SourceTexture] = [:]
     private let cursors: CursorTextures?
     public let backgroundImage: SourceTexture?
     private var keep: [CVMetalTexture] = []
 
     public init(metal: MetalContext, screen: CVPixelBuffer?, camera: CVPixelBuffer?, cursors: CursorTextures?,
-                background: SourceTexture? = nil) {
+                background: SourceTexture? = nil, videos: [String: CVPixelBuffer] = [:]) {
         self.cursors = cursors
         backgroundImage = background
         if let screen, let t = metal.texture(screen) { self.screen = SourceTexture(t.0); keep.append(t.1) }
         if let camera, let t = metal.texture(camera) { self.camera = SourceTexture(t.0); keep.append(t.1) }
+        for (path, pb) in videos {
+            if let t = metal.texture(pb) { self.videos[path] = SourceTexture(t.0); keep.append(t.1) }
+        }
     }
 
     public func texture(for content: Content) -> SourceTexture? {
@@ -86,6 +90,7 @@ public final class FrameTextures: TextureProvider {
         case .camera: camera
         case .cursor(let i): cursors?.texture(i).map { SourceTexture($0, premultiplied: true) }
         case .image, .text: OverlayTextures.shared.texture(for: content)
+        case .video(let path): videos[path]
         default: nil
         }
     }

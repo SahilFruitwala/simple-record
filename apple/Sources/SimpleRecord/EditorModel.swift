@@ -34,7 +34,7 @@ final class EditorModel {
     private var rebuildTask: Task<Void, Never>?
     /// What the composition is built from: clips and sound (looks and zooms
     /// only change how frames are drawn).
-    private struct Structure: Equatable { var clips: [Clip]; var audio: AudioEdit }
+    private struct Structure: Equatable { var clips: [Clip]; var audio: AudioEdit; var videos: [String] }
     private var compositionStructure: Structure?
     /// Progress of making the cleaned-up microphone.
     var enhancing: Double?
@@ -133,7 +133,7 @@ final class EditorModel {
     }
 
     private var renderSize: CGSize { ProjectComposition.renderSize(project, longSide: 1920) }
-    private var structure: Structure { Structure(clips: project.clips, audio: project.audio) }
+    private var structure: Structure { Structure(clips: project.clips, audio: project.audio, videos: OverlayLayer.videoPaths(project.look.overlays)) }
 
     private func rebuild() {
         rebuildTask?.cancel()
