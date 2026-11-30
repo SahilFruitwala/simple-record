@@ -92,6 +92,7 @@ public final class LiveSession: @unchecked Sendable {
         screen.onAudio = { [weak self] sb, kind in
             self?.levels.update(sb, kind: kind)
             self?.recorder?.audio(sb, kind: kind)
+            if self?.liveRunning == true { self?.replay.audio(sb, kind: kind) }
         }
     }
 
@@ -171,22 +172,7 @@ public final class LiveSession: @unchecked Sendable {
         let target = Unchecked(layer)
         renderQueue.async { [self] in
             guard !previewInFlight, let drawable = target.value.nextDrawable() else { return }
-            let now = CACurrentMediaTime()
-            animator.advance(to: now)
-            let shutter = look.shutterFraction / 60
-            var snap = animator.snapshot(shutter: shutter)
-            addCursor(to: &snap, pose: pose, images: images, pointsWide: pointsWide, now: now)
-            if let a = liveAnnouncement {
-                snap.layers += a.layers(at: now, w: size.w, h: size.h).map(LayerState.still)
-                if Announcement.progress(start: a.start, hideAt: a.hideAt, secs: a.announcement.secs, t: now) == nil {
-                    liveAnnouncement = nil
-                }
-            }
-            var cam = cameraFrame.value
-            if let c = cam, look.pip.effects.removeBackground { cam = FrameFilters.shared.cutOut(c) ?? c }
-            let frame = FrameTextures(metal: metal, screen: screenFrame.value, camera: cam, cursors: textures,
-                                      background: BackgroundImages.shared.texture(for: look.background, aspect: size.w / size.h),
-                                      videos: layerFrames(camera: cam))
+            let (snap, frame) = composeNow(pose: pose, images: images, pointsWide: pointsWide, textures: textures)
             guard let cb = metal.queue.makeCommandBuffer() else { return }
             compositor.encode(snap, textures: frame, into: drawable.texture, commandBuffer: cb)
             previewInFlight = true
@@ -196,6 +182,101 @@ public final class LiveSession: @unchecked Sendable {
             }
             cb.present(drawable)
             cb.commit()
+        }
+    }
+
+    /// The live scene as of now and its textures (render queue): what the
+    /// preview shows and live outputs send.
+    private func composeNow(pose: CursorOverlay.Pose, images: [CursorImage], pointsWide: Double,
+                            textures: CursorTextures) -> (RenderSnapshot, FrameTextures) {
+        let now = CACurrentMediaTime()
+        animator.advance(to: now)
+        let shutter = look.shutterFraction / 60
+        var snap = animator.snapshot(shutter: shutter)
+        addCursor(to: &snap, pose: pose, images: images, pointsWide: pointsWide, now: now)
+        if let a = liveAnnouncement {
+            snap.layers += a.layers(at: now, w: size.w, h: size.h).map(LayerState.still)
+            if Announcement.progress(start: a.start, hideAt: a.hideAt, secs: a.announcement.secs, t: now) == nil {
+                liveAnnouncement = nil
+            }
+        }
+        var cam = cameraFrame.value
+        if let c = cam, look.pip.effects.removeBackground { cam = FrameFilters.shared.cutOut(c) ?? c }
+        let frame = FrameTextures(metal: metal, screen: screenFrame.value, camera: cam, cursors: textures,
+                                  background: BackgroundImages.shared.texture(for: look.background, aspect: size.w / size.h),
+                                  videos: layerFrames(camera: cam))
+        return (snap, frame)
+    }
+
+    // MARK: Live outputs
+
+    /// The replay buffer: the last N seconds of what you see, ready to save.
+    public let replay = ReplayBuffer(seconds: 30)
+    private var liveTimer: Timer?
+    // Render queue.
+    private var liveEncoder: LiveEncoder?
+    private var livePool: CVPixelBufferPool?
+    private var liveBusy = false
+    private var liveOn = false
+    public private(set) var liveRunning = false
+
+    /// Starts composing the output at `fps` and encoding it for the replay
+    /// buffer (and streams).
+    @MainActor
+    public func startLive(fps: Int = 30, bitrate: Int = 8_000_000) {
+        guard liveTimer == nil else { return }
+        liveRunning = true
+        renderQueue.async { [self] in liveOn = true }
+        let t = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.liveTick(fps: fps, bitrate: bitrate) }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        liveTimer = t
+    }
+
+    @MainActor
+    public func stopLive() {
+        liveTimer?.invalidate()
+        liveTimer = nil
+        liveRunning = false
+        renderQueue.async { [self] in
+            liveOn = false
+            liveEncoder?.stop()
+            liveEncoder = nil
+            livePool = nil
+            replay.clear()
+        }
+    }
+
+    @MainActor
+    private func liveTick(fps: Int, bitrate: Int) {
+        let area = screen.captureArea
+        let pose = cursor.peek(area: area)
+        let images = cursor.images
+        let textures = cursor.textures
+        renderQueue.async { [self] in
+            guard liveOn, !liveBusy else { return }
+            let w = Int(size.w) & ~1, h = Int(size.h) & ~1
+            // A new frame shape: start the encode again at the new size.
+            if liveEncoder.map({ $0.width != w || $0.height != h }) ?? true {
+                liveEncoder?.stop()
+                replay.clear()
+                liveEncoder = try? LiveEncoder(width: w, height: h, fps: fps, bitrate: bitrate)
+                liveEncoder?.onSample = { [weak self] sb in self?.replay.video(sb) }
+                livePool = metal.makePool(width: w, height: h)
+            }
+            guard let encoder = liveEncoder, let pool = livePool else { return }
+            var out: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out)
+            guard let out else { return }
+            let (snap, frame) = composeNow(pose: pose, images: images, pointsWide: area.width, textures: textures)
+            let when = CMClockGetTime(CMClockGetHostTimeClock())
+            liveBusy = true
+            let job = Unchecked(out)
+            compositor.render(snap, textures: frame, into: out) { [weak self] in
+                encoder.encode(job.value, at: when)
+                self?.renderQueue.async { self?.liveBusy = false }
+            }
         }
     }
 

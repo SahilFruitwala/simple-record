@@ -247,3 +247,20 @@ final class WebLayerTests: XCTestCase {
         XCTAssertEqual(l.label, "example.com")
     }
 }
+
+final class ReplayRingTests: XCTestCase {
+    func testKeepsSecondsFromAKeyframe() {
+        var ring = ReplayRing<Int, Int>(seconds: 4)
+        ring.add(video: -1, RingTiming(pts: -0.5, key: false, size: 10)) // before any keyframe: dropped
+        for i in 0..<300 {
+            let t = Double(i) / 30
+            ring.add(video: i, RingTiming(pts: t, key: i % 60 == 0, size: 100))
+            ring.add(audio: i, RingTiming(pts: t, size: 10))
+        }
+        XCTAssertTrue(ring.video.first!.0.key)
+        XCTAssertGreaterThanOrEqual(ring.span, 4)
+        XCTAssertLessThan(ring.span, 6.1)
+        XCTAssertGreaterThanOrEqual(ring.audio.first!.0.pts, ring.video.first!.0.pts - 0.05)
+        XCTAssertEqual(ring.bytes, ring.video.count * 100 + ring.audio.count * 10)
+    }
+}

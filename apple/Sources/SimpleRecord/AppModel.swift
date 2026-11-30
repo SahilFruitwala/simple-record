@@ -284,6 +284,42 @@ final class AppModel {
         }
     }
 
+    // MARK: Replay buffer
+
+    /// Keep the last `replaySeconds` of what you see, ready to save.
+    var replayOn = false {
+        didSet {
+            guard replayOn != oldValue else { return }
+            if replayOn { session.replay.seconds = replaySeconds; session.startLive() } else { session.stopLive() }
+        }
+    }
+    var replaySeconds: Double = UserDefaults.standard.object(forKey: "replaySeconds") as? Double ?? 30 {
+        didSet {
+            UserDefaults.standard.set(replaySeconds, forKey: "replaySeconds")
+            session.replay.seconds = replaySeconds
+        }
+    }
+    var savingReplay = false
+
+    /// Saves the replay buffer as an MP4 in the output folder and shows it.
+    func saveReplay() {
+        guard replayOn, !savingReplay else { return }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let url = outputFolder.appendingPathComponent("Replay \(f.string(from: Date())).mp4")
+        try? FileManager.default.createDirectory(at: outputFolder, withIntermediateDirectories: true)
+        savingReplay = true
+        Task {
+            do {
+                try await session.replay.save(to: url)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch {
+                self.error = "Couldn't save the replay: \(error.localizedDescription)"
+            }
+            savingReplay = false
+        }
+    }
+
     func revealLastProject() {
         if let url = lastProject { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }

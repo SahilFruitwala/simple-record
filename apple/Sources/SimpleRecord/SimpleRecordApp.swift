@@ -75,6 +75,10 @@ struct AppCommands: Commands {
             Button(model.status.paused ? "Resume" : "Pause") { model.togglePause() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .disabled(!model.status.recording)
+            Divider()
+            Button("Save Replay") { model.saveReplay() }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(!model.replayOn)
         }
         CommandGroup(replacing: .help) {
             Button("Report a Problem…") { model.reportProblem() }
@@ -168,6 +172,7 @@ struct ContentView: View {
                                   cameraID: $model.settings.cameraID, lockCanvas: model.status.recording,
                                   feeds: model.feedChoices)
                     AnnouncePanel()
+                    LivePanel()
                     if !model.recentProjects.isEmpty {
                         InspectorSection("Recent") {
                             ForEach(model.recentProjects.prefix(5), id: \.self) { url in
