@@ -298,3 +298,66 @@ final class RTMPTests: XCTestCase {
         XCTAssertEqual(FLV.audioHeader(), [0xAF, 0, 0x11, 0x90])
     }
 }
+
+final class TSTests: XCTestCase {
+    func testCRCOfKnownPAT() {
+        XCTAssertEqual(TS.crc32([0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00, 0x00, 0x01, 0xF0, 0x00]), 0x2AB104B2)
+    }
+
+    func testPacketsAreWellFormed() {
+        var m = TS.Muxer()
+        var out: [UInt8] = []
+        for (size, key) in [(10, true), (183, false), (184, false), (5000, false), (1, true)] {
+            m.video(pts: 90_000, key: key, (0..<size).map { UInt8($0 & 0xff) }, &out)
+        }
+        m.audio(pts: 90_000, [UInt8](repeating: 0, count: 300), &out)
+        XCTAssertEqual(out.count % TS.packet, 0)
+        var cc: [UInt16: UInt8] = [:]
+        for i in stride(from: 0, to: out.count, by: TS.packet) {
+            let p = out[i..<(i + TS.packet)]
+            XCTAssertEqual(p[i], 0x47)
+            let pid = UInt16(p[i + 1] & 0x1F) << 8 | UInt16(p[i + 2])
+            let c = p[i + 3] & 0x0F
+            if let prev = cc[pid] { XCTAssertEqual(c, (prev + 1) & 0x0F) }
+            cc[pid] = c
+            if p[i + 3] & 0x20 != 0 { XCTAssertLessThanOrEqual(Int(p[i + 4]), 183) }
+        }
+    }
+
+    func testPESTimestampsAndAnnexB() {
+        let t: UInt64 = 0x1_2345_6789
+        let b = TS.pesTimestamp(2, t).map(UInt64.init)
+        let back = ((b[0] >> 1) & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1
+        XCTAssertEqual(back, t)
+        let a = TS.annexB([0, 0, 0, 2, 0x65, 0xAA, 0, 0, 0, 1, 0x06], key: true, paramSets: [[0x67, 1], [0x68, 2]])
+        XCTAssertEqual(a, [0, 0, 0, 1, 0x09, 0xF0, 0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 0xAA, 0, 0, 0, 1, 0x06])
+        let h = TS.adts(100)
+        XCTAssertEqual(Int(h[3] & 3) << 11 | Int(h[4]) << 3 | Int(h[5] >> 5), 107)
+    }
+}
+
+final class SRTTests: XCTestCase {
+    func testURLs() throws {
+        let u = try SRTURL.parse("srt://example.com:9000?streamid=publish/live&latency=120").get()
+        XCTAssertEqual(u.host, "example.com")
+        XCTAssertEqual(u.port, 9000)
+        XCTAssertEqual(u.streamID, "publish/live")
+        XCTAssertEqual(u.latencyMs, 120)
+        XCTAssertEqual(try SRTURL.parse("srt://[::1]:1234", key: "k").get().streamID, "k")
+        XCTAssertEqual(SRTURL.parse("srt://host"), .failure(.noPort))
+        if case .success = SRTURL.parse("srt://h:1?passphrase=short") { XCTFail() }
+    }
+
+    func testSequenceNumbersWrap() {
+        XCTAssertEqual(SRT.seqDiff(5, 3), 2)
+        XCTAssertEqual(SRT.seqDiff(1, SRT.seqMask), 2)
+        XCTAssertEqual(SRT.seqDiff(SRT.seqMask, 1), -2)
+    }
+
+    func testStreamIDWordOrderAndHandshake() {
+        XCTAssertEqual(SRT.sidBytes("abcde"), [0x64, 0x63, 0x62, 0x61, 0, 0, 0, 0x65])
+        let h = SRTHandshake(version: 5, enc: 2, ext: 7, isn: 123, kind: SRT.hsConclusion, socket: 9, cookie: 77,
+                             exts: [.init(SRT.extSID, SRT.sidBytes("x"))])
+        XCTAssertEqual(SRTHandshake.decode(h.encode()), h)
+    }
+}

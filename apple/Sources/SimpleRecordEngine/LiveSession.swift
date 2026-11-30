@@ -224,7 +224,7 @@ public final class LiveSession: @unchecked Sendable {
         didSet { if !replayEnabled { replay.clear() } }
     }
     private let outputLock = NSLock()
-    private var stream: RTMPOutput?
+    private var stream: LiveStreamOutput?
     private var liveAudio: LiveAudio?
 
     /// Starts streaming to `url` with `key`; `onState` reports how it goes
@@ -232,7 +232,19 @@ public final class LiveSession: @unchecked Sendable {
     @MainActor
     public func startStream(url: String, key: String, bitrate: Int = 6_000_000,
                             onState: @escaping @Sendable (RTMPOutput.State) -> Void) throws {
-        guard let out = RTMPOutput(url: url, key: key) else { throw EngineError("Not an rtmp:// or rtmps:// address") }
+        let out: LiveStreamOutput
+        if url.lowercased().hasPrefix("srt://") {
+            switch SRTURL.parse(url, key: key) {
+            case .success(let u): out = SRTOutput(url: u)
+            case .failure(.noPort): throw EngineError("An SRT address needs a port (srt://host:port)")
+            case .failure(.badValue(let what)): throw EngineError("Check the SRT \(what)")
+            case .failure: throw EngineError("Not an srt:// address")
+            }
+        } else if let r = RTMPOutput(url: url, key: key) {
+            out = r
+        } else {
+            throw EngineError("Use an rtmp://, rtmps:// or srt:// address")
+        }
         let audio = try LiveAudio()
         audio.onPacket = { [weak out] p in out?.audio(p) }
         out.onState = onState
@@ -243,7 +255,7 @@ public final class LiveSession: @unchecked Sendable {
 
     @MainActor
     public func stopStream() {
-        let out = outputLock.withLock { () -> RTMPOutput? in
+        let out = outputLock.withLock { () -> LiveStreamOutput? in
             let s = stream
             stream = nil
             liveAudio = nil

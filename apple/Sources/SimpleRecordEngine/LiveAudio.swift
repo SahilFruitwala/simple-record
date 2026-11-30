@@ -4,8 +4,8 @@ import Foundation
 
 /// System audio and the microphone mixed into one stereo 48 kHz stream and
 /// encoded to AAC-LC in 1024-sample packets, for streams.
-final class LiveAudio: @unchecked Sendable {
-    struct Packet {
+public final class LiveAudio: @unchecked Sendable {
+    public struct Packet: Sendable {
         var data: [UInt8]
         /// Host-clock seconds of the first sample.
         var pts: Double

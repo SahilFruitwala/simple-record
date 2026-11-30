@@ -304,7 +304,7 @@ final class AppModel {
             streamState = .stopped
             return
         }
-        guard !streamKey.isEmpty else { error = "Add your stream key first"; return }
+        guard !streamKey.isEmpty || streamURL.lowercased().hasPrefix("srt://") else { error = "Add your stream key first"; return }
         do {
             streamState = .connecting
             try session.startStream(url: streamURL, key: streamKey) { [weak self] state in

@@ -7,7 +7,7 @@ import SimpleRecordKit
 /// your own): handshake, connect and publish, then FLV-tagged H.264 and
 /// AAC. Reconnects on its own if the connection drops, and drops video
 /// until the next keyframe when the network falls behind.
-public final class RTMPOutput: @unchecked Sendable {
+public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
     public enum State: Equatable, Sendable {
         case connecting
         case live(kbps: Int)
@@ -54,7 +54,7 @@ public final class RTMPOutput: @unchecked Sendable {
 
     // MARK: Feeding
 
-    func video(_ sb: CMSampleBuffer) {
+    public func video(_ sb: CMSampleBuffer) {
         guard let data = sb.dataBuffer, let fmt = sb.formatDescription else { return }
         let key = sb.isKeyframe
         var bytes = [UInt8](repeating: 0, count: CMBlockBufferGetDataLength(data))
@@ -68,7 +68,7 @@ public final class RTMPOutput: @unchecked Sendable {
         push(Tag(type: 9, ts: ts, body: FLV.video(key: key, data: bytes), key: key))
     }
 
-    func audio(_ p: LiveAudio.Packet) {
+    public func audio(_ p: LiveAudio.Packet) {
         lock.lock()
         guard let start = startPTS else { lock.unlock(); return }
         let ts = UInt32(max(0, (p.pts - start) * 1000))

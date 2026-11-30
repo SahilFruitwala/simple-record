@@ -11,6 +11,7 @@ struct LivePanel: View {
         ("Twitch", "rtmp://live.twitch.tv/app"),
         ("YouTube", "rtmp://a.rtmp.youtube.com/live2"),
         ("Facebook", "rtmps://live-api-s.facebook.com:443/rtmp"),
+        ("SRT server", "srt://host:9000"),
     ]
 
     var body: some View {
@@ -37,7 +38,7 @@ struct LivePanel: View {
                 status
             }
             HStack(spacing: 6) {
-                TextField("rtmp://", text: $model.streamURL).textFieldStyle(.roundedBorder)
+                TextField("rtmp://, rtmps:// or srt://", text: $model.streamURL).textFieldStyle(.roundedBorder)
                 Menu {
                     ForEach(Self.presets, id: \.0) { p in Button(p.0) { model.streamURL = p.1 } }
                 } label: { Image(systemName: "list.bullet") }
@@ -47,8 +48,9 @@ struct LivePanel: View {
             .disabled(live)
             HStack(spacing: 6) {
                 Group {
-                    if showKey { TextField("Stream key", text: $model.streamKey) }
-                    else { SecureField("Stream key", text: $model.streamKey) }
+                    let isSRT = model.streamURL.lowercased().hasPrefix("srt://")
+                    if showKey { TextField(isSRT ? "Stream ID" : "Stream key", text: $model.streamKey) }
+                    else { SecureField(isSRT ? "Stream ID" : "Stream key", text: $model.streamKey) }
                 }
                 .textFieldStyle(.roundedBorder)
                 Button { showKey.toggle() } label: { Image(systemName: showKey ? "eye.slash" : "eye") }
@@ -64,8 +66,11 @@ struct LivePanel: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(live ? .red : .accentColor)
-            .disabled(!live && model.streamKey.isEmpty)
-            Text("The key is kept in your keychain.").font(.caption).foregroundStyle(.secondary)
+            .disabled(!live && model.streamKey.isEmpty && !model.streamURL.lowercased().hasPrefix("srt://"))
+            Text(model.streamURL.lowercased().hasPrefix("srt://")
+                 ? "SRT: add ?passphrase=… to the address to encrypt. The stream ID is kept in your keychain."
+                 : "The key is kept in your keychain.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
