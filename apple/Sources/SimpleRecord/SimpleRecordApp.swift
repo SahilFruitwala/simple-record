@@ -57,6 +57,12 @@ struct AppCommands: Commands {
                 if let url = chooseProject(in: model.outputFolder) { openWindow(id: "editor", value: url) }
             }
             .keyboardShortcut("o")
+            Menu("Open Recent") {
+                ForEach(model.recentProjects, id: \.self) { url in
+                    Button(url.deletingPathExtension().lastPathComponent) { openWindow(id: "editor", value: url) }
+                }
+            }
+            .disabled(model.recentProjects.isEmpty)
             Divider()
             Button(model.status.recording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -146,9 +152,24 @@ struct ContentView: View {
                 .ignoresSafeArea())
 
             ScrollView {
-                LookInspector(look: $model.settings.look, hasCamera: model.settings.camera, cameras: model.cameras,
-                              cameraID: $model.settings.cameraID, lockCanvas: model.status.recording)
-                    .padding(18)
+                VStack(alignment: .leading, spacing: 22) {
+                    LookInspector(look: $model.settings.look, hasCamera: model.settings.camera, cameras: model.cameras,
+                                  cameraID: $model.settings.cameraID, lockCanvas: model.status.recording)
+                    if !model.recentProjects.isEmpty {
+                        InspectorSection("Recent") {
+                            ForEach(model.recentProjects.prefix(5), id: \.self) { url in
+                                Button { openWindow(id: "editor", value: url) } label: {
+                                    Label(url.deletingPathExtension().lastPathComponent, systemImage: "film")
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .padding(18)
             }
             .scrollIndicators(.never)
             .frame(width: 300)

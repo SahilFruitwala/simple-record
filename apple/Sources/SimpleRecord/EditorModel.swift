@@ -132,6 +132,17 @@ final class EditorModel {
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
+    /// Moves the playhead `frames` frames (of the recording's rate).
+    func step(_ frames: Int) {
+        player.pause()
+        seek(time + Double(frames) / Double(max(project.recording.fps, 1)))
+    }
+
+    /// Deletes the selected zoom or clip.
+    func deleteSelection() {
+        if let z = selectedZoom { removeZoom(z) } else if let c = selectedClip { removeClip(c) }
+    }
+
     /// Recording time now, for placing zooms.
     var sourceTime: Double { project.sourceTime(at: time) }
 

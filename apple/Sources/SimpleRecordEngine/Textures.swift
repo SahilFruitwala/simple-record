@@ -25,6 +25,12 @@ public struct SourceTexture {
 /// preview, the editor and the export each hand it their own sources.
 public protocol TextureProvider {
     func texture(for content: Content) -> SourceTexture?
+    /// The background picture, if the look has one.
+    var backgroundImage: SourceTexture? { get }
+}
+
+extension TextureProvider {
+    public var backgroundImage: SourceTexture? { nil }
 }
 
 /// The pointer images a recording saw, as textures by index.
@@ -63,10 +69,13 @@ public final class FrameTextures: TextureProvider {
     private var screen: SourceTexture?
     private var camera: SourceTexture?
     private let cursors: CursorTextures?
+    public let backgroundImage: SourceTexture?
     private var keep: [CVMetalTexture] = []
 
-    public init(metal: MetalContext, screen: CVPixelBuffer?, camera: CVPixelBuffer?, cursors: CursorTextures?) {
+    public init(metal: MetalContext, screen: CVPixelBuffer?, camera: CVPixelBuffer?, cursors: CursorTextures?,
+                background: SourceTexture? = nil) {
         self.cursors = cursors
+        backgroundImage = background
         if let screen, let t = metal.texture(screen) { self.screen = SourceTexture(t.0); keep.append(t.1) }
         if let camera, let t = metal.texture(camera) { self.camera = SourceTexture(t.0); keep.append(t.1) }
     }

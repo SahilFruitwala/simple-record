@@ -52,8 +52,9 @@ public final class LiveSession: @unchecked Sendable {
     private var hasCamera = false
     private var size = (w: 1920.0, h: 1080.0)
     private var previewInFlight = false
-    private var cursorX = Spring(0.5), cursorY = Spring(0.5)
-    private var lastPose: CursorOverlay.Pose?
+    private var cursor2D = SpringPoint(.center)
+    private var focus2D = SpringPoint(.center, params: ProjectMotion.focusSpring)
+    private var lastPoseTime: Double?
 
     private var recorder: RawRecorder?
     private var cursorLog: [CursorSample] = []
@@ -136,14 +137,16 @@ public final class LiveSession: @unchecked Sendable {
         let images = cursor.images
         let pointsWide = CGDisplayBounds(displayID).width
         let textures = cursor.textures
+        let target = Unchecked(layer)
         renderQueue.async { [self] in
-            guard !previewInFlight, let drawable = layer.nextDrawable() else { return }
+            guard !previewInFlight, let drawable = target.value.nextDrawable() else { return }
             let now = CACurrentMediaTime()
             animator.advance(to: now)
             let shutter = look.shutterFraction / 60
             var snap = animator.snapshot(shutter: shutter)
             addCursor(to: &snap, pose: pose, images: images, pointsWide: pointsWide, now: now)
-            let frame = FrameTextures(metal: metal, screen: screenFrame.value, camera: cameraFrame.value, cursors: textures)
+            let frame = FrameTextures(metal: metal, screen: screenFrame.value, camera: cameraFrame.value, cursors: textures,
+                                      background: BackgroundImages.shared.texture(for: look.background, aspect: size.w / size.h))
             guard let cb = metal.queue.makeCommandBuffer() else { return }
             compositor.encode(snap, textures: frame, into: drawable.texture, commandBuffer: cb)
             previewInFlight = true
@@ -156,29 +159,27 @@ public final class LiveSession: @unchecked Sendable {
         }
     }
 
-    /// The live pointer, smoothed like the edit's.
+    /// The live pointer, smoothed like the edit's, and a cropped screen
+    /// following it.
     private func addCursor(to snap: inout RenderSnapshot, pose: CursorOverlay.Pose, images: [CursorImage],
                            pointsWide: Double, now: Double) {
-        guard look.cursor.visible, let i = snap.layers.firstIndex(where: { $0.placed.content == .screen }),
-              let src = screenFrame.size else { return }
-        let dt = lastPose == nil ? 0 : 1.0 / 120
-        if lastPose == nil { cursorX.reset(pose.at.x); cursorY.reset(pose.at.y) }
-        cursorX.params = look.cursor.spring; cursorY.params = look.cursor.spring
-        let open = Point(cursorX.value, cursorY.value)
-        cursorX.target = pose.at.x; cursorY.target = pose.at.y
-        cursorX.step(dt); cursorY.step(dt)
-        var o = pose, c = pose
-        o.at = open
-        c.at = Point(cursorX.value, cursorY.value)
-        lastPose = pose
-        let layer = snap.layers[i]
-        let aspect = Double(src.0) / Double(max(src.1, 1))
-        let overlay = CursorOverlay.layers(
-            screenOpen: layer.placed.drawnRect(layer.rectOpen, sourceAspect: aspect),
-            screenClose: layer.placed.drawnRect(layer.rectClose, sourceAspect: aspect),
-            zoomOpen: snap.zoomOpen, zoomClose: snap.zoomClose, open: o, close: c, images: images,
-            pointsWide: pointsWide, style: look.cursor, ripples: [])
-        snap.layers.insert(contentsOf: overlay, at: i + 1)
+        guard let src = screenFrame.size else { return }
+        let dt = lastPoseTime.map { min(now - $0, 0.1) } ?? 0
+        if lastPoseTime == nil {
+            cursor2D.reset(pose.at)
+            focus2D.reset(pose.at)
+        }
+        lastPoseTime = now
+        cursor2D.params = look.cursor.spring
+        var open = pose, close = pose
+        open.at = cursor2D.value
+        snap.focusOpen = focus2D.value
+        cursor2D.step(toward: pose.at, dt)
+        focus2D.step(toward: pose.at, dt)
+        close.at = cursor2D.value
+        snap.focusClose = focus2D.value
+        CursorOverlay.add(to: &snap, sourceAspect: Double(src.0) / Double(max(src.1, 1)), open: open, close: close,
+                          images: images, pointsWide: pointsWide, style: look.cursor, ripples: [])
     }
 
     // MARK: Recording

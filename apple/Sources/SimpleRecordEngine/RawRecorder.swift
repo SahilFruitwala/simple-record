@@ -85,12 +85,14 @@ final class RawRecorder: @unchecked Sendable {
 
     func screenFrame(_ pb: CVPixelBuffer, at host: CMTime) {
         guard let t = recordingTime(host) else { return }
-        queue.async { self.screen.append(pb, at: t) }
+        let frame = Unchecked(pb)
+        queue.async { self.screen.append(frame.value, at: t) }
     }
 
     func cameraFrame(_ pb: CVPixelBuffer, at host: CMTime) {
         guard let camera, let t = recordingTime(host) else { return }
-        queue.async { camera.append(pb, at: t) }
+        let frame = Unchecked(pb)
+        queue.async { camera.append(frame.value, at: t) }
     }
 
     func audio(_ sb: CMSampleBuffer, kind: ScreenCapture.AudioKind) {

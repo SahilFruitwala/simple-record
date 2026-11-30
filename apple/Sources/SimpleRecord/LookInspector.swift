@@ -1,3 +1,5 @@
+import AppKit
+import UniformTypeIdentifiers
 import SimpleRecordKit
 import SwiftUI
 
@@ -220,6 +222,7 @@ struct StyleControls: View {
                     .help(name)
                 }
             }
+            BackgroundImagePicker(background: $background)
             if scene == .screen || scene == .screenCam {
                 LabeledSlider(title: "Padding", value: $background.inset, range: 0...0.15, format: .percent)
             }
@@ -227,6 +230,56 @@ struct StyleControls: View {
             LabeledSlider(title: "Shadow", value: $background.shadow, range: 0...1, format: .percent)
         }
         .controlSize(.small)
+    }
+}
+
+/// A picture behind the frame: one of yours or this Mac's wallpaper,
+/// optionally blurred so the screen stands out.
+struct BackgroundImagePicker: View {
+    @Binding var background: Background
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Button("Image…", systemImage: "photo") { choose() }
+                Button("Wallpaper", systemImage: "menubar.dock.rectangle") { wallpaper() }
+                if background.imagePath != nil {
+                    Spacer()
+                    Button("Remove", systemImage: "xmark.circle.fill") {
+                        withAnimation(.smooth) { background.imagePath = nil }
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Use the gradient")
+                }
+            }
+            .buttonStyle(.bordered)
+            if let path = background.imagePath {
+                Text(URL(fileURLWithPath: path).lastPathComponent)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                LabeledSlider(title: "Blur", value: $background.blur, range: 0...0.1, format: .percent)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: background.imagePath)
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            withAnimation(.smooth) { background.imagePath = url.path }
+        }
+    }
+
+    private func wallpaper() {
+        guard let screen = NSScreen.main, let url = NSWorkspace.shared.desktopImageURL(for: screen) else { return }
+        withAnimation(.smooth) {
+            background.imagePath = url.path
+            if background.blur == 0 { background.blur = 0.03 }
+        }
     }
 }
 

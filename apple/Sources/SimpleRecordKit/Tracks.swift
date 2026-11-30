@@ -78,14 +78,13 @@ public struct CursorTrack: Sendable {
         }
 
         let start = frames.first?.point ?? .center
-        var sx = Spring(start.x, params: style.spring), sy = Spring(start.y, params: style.spring)
+        var spring = SpringPoint(start, params: style.spring)
         let smoothing = style.smoothing > 0.01
         position = SampledTrack(duration: duration, rate: rate) { t, dt in
             let p = raw(t)
             guard smoothing else { return p }
-            sx.target = p.x; sy.target = p.y
-            sx.step(dt); sy.step(dt)
-            return Point(sx.value, sy.value)
+            spring.step(toward: p, dt)
+            return spring.value
         }
 
         // Presence: last time the pointer moved, eased.

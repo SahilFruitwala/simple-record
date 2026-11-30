@@ -92,10 +92,12 @@ final class ProjectVideoCompositor: NSObject, AVVideoCompositing, @unchecked Sen
         let textures = FrameTextures(metal: state.compositor.metal,
                                      screen: request.sourceFrame(byTrackID: ins.screenTrack),
                                      camera: ins.cameraTrack.flatMap { request.sourceFrame(byTrackID: $0) },
-                                     cursors: state.cursors)
-        nonisolated(unsafe) let req = request
+                                     cursors: state.cursors,
+                                     background: BackgroundImages.shared.texture(for: project.look.background,
+                                                                                 aspect: Double(size.width / size.height)))
+        let job = Unchecked((request, out))
         state.compositor.render(snap, textures: textures, into: out) {
-            req.finish(withComposedVideoFrame: out)
+            job.value.0.finish(withComposedVideoFrame: job.value.1)
         }
     }
 

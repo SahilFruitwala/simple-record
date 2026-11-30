@@ -38,7 +38,9 @@ final class AppModel {
     var draggingCamera = false
     /// Opens a project in the editor (set by the app).
     var openProject: ((URL) -> Void)?
-    var lastProject: URL?
+    var lastProject: URL? { recentProjects.first }
+    /// Most recent first; only projects that still exist.
+    private(set) var recentProjects: [URL] = []
     private var statusTimer: Timer?
 
     init() {
@@ -48,6 +50,17 @@ final class AppModel {
         } else {
             settings = RecorderSettings()
         }
+        recentProjects = (UserDefaults.standard.stringArray(forKey: "recentProjects") ?? [])
+            .map { URL(fileURLWithPath: $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Remembers an opened project for File > Open Recent.
+    func noteRecent(_ url: URL) {
+        recentProjects.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
+        recentProjects.insert(url, at: 0)
+        recentProjects = Array(recentProjects.prefix(10))
+        UserDefaults.standard.set(recentProjects.map(\.path), forKey: "recentProjects")
     }
 
     private func save() {
@@ -164,7 +177,7 @@ final class AppModel {
         Task {
             do {
                 let files = try await session.stopRecording(settings)
-                lastProject = files.folder
+                noteRecent(files.folder)
                 openProject?(files.folder)
             } catch {
                 self.error = error.localizedDescription

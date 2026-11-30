@@ -117,6 +117,21 @@ public struct EditProject: Codable, Hashable, Sendable {
         clips.removeAll { $0.id == id }
     }
 
+    /// The shortest clip a trim leaves.
+    public static let minClip = 0.1
+
+    /// Moves a clip's edges in the recording (`start`/`end` in recording
+    /// seconds), kept off its neighbours and inside the recording.
+    public mutating func trim(_ id: Clip.ID, start: Double? = nil, end: Double? = nil) {
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
+        let lo = i > 0 ? clips[i - 1].end : 0
+        let hi = i + 1 < clips.count ? clips[i + 1].start : recording.duration
+        var c = clips[i]
+        if let start { c.start = start.clamped(lo, c.end - Self.minClip) }
+        if let end { c.end = end.clamped(c.start + Self.minClip, hi) }
+        clips[i] = c
+    }
+
     public mutating func setSpeed(_ speed: Double, for id: Clip.ID) {
         guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
         clips[i].speed = speed.clamped(Clip.speeds.lowerBound, Clip.speeds.upperBound)

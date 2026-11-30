@@ -187,5 +187,28 @@ public struct SpringZoom: Hashable, Sendable {
     }
 }
 
+/// A point whose coordinates spring together (the pointer, a pan).
+public struct SpringPoint: Hashable, Sendable {
+    var x: Spring, y: Spring
+
+    public init(_ p: Point, params: SpringParams = .smooth) {
+        x = Spring(p.x, params: params); y = Spring(p.y, params: params)
+    }
+
+    public var value: Point { Point(x.value, y.value) }
+
+    public var params: SpringParams {
+        get { x.params }
+        set { x.params = newValue; y.params = newValue }
+    }
+
+    public mutating func reset(_ p: Point) { x.reset(p.x); y.reset(p.y) }
+
+    public mutating func step(toward p: Point, _ dt: Double) {
+        x.target = p.x; y.target = p.y
+        x.step(dt); y.step(dt)
+    }
+}
+
 /// A 0-1 value that springs (opacity of a layer coming or going).
 public typealias SpringValue = Spring

@@ -92,14 +92,20 @@ public func contain(_ aspect: Double, _ b: Rect) -> Rect {
 
 /// The part of a `sw`x`sh` source, in 0-1 coordinates, shown in a box of
 /// `aspect` when the source covers it (cropped to fill, centered).
-public func coverCrop(sourceAspect sa: Double, boxAspect ba: Double) -> Rect {
+/// `center` (0-1 of the source) is where the crop looks; it's kept inside.
+public func coverCrop(sourceAspect sa: Double, boxAspect ba: Double, center: Point = .center) -> Rect {
     if sa > ba {
         let w = ba / sa
-        return Rect(x: (1 - w) / 2, y: 0, w: w, h: 1)
+        return Rect(x: (center.x - w / 2).clamped(0, 1 - w), y: 0, w: w, h: 1)
     } else {
         let h = sa / ba
-        return Rect(x: 0, y: (1 - h) / 2, w: 1, h: h)
+        return Rect(x: 0, y: (center.y - h / 2).clamped(0, 1 - h), w: 1, h: h)
     }
+}
+
+/// `inner` (0-1 of `outer`) in `outer`'s coordinates.
+public func subRect(_ outer: Rect, _ inner: Rect) -> Rect {
+    Rect(x: outer.x + inner.x * outer.w, y: outer.y + inner.y * outer.h, w: inner.w * outer.w, h: inner.h * outer.h)
 }
 
 /// Aspect ratios this close (relative) count as the same: output sizes are

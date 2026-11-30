@@ -49,7 +49,12 @@ struct EditorView: View {
         .onChange(of: undoManager) { _, m in model.undoManager = m }
         .preferredColorScheme(.dark)
         .focusable()
+        .focusEffectDisabled()
         .onKeyPress(.space) { model.togglePlay(); return .handled }
+        .onKeyPress(.leftArrow) { model.step(-1); return .handled }
+        .onKeyPress(.rightArrow) { model.step(1); return .handled }
+        .onDeleteCommand { model.deleteSelection() }
+        .onAppear { app.noteRecent(model.files.folder) }
     }
 }
 
@@ -151,7 +156,7 @@ struct EditTimeline: View {
 
                 // Clips.
                 ForEach(clipSpans(), id: \.clip.id) { span in
-                    ClipBar(clip: span.clip, selected: model.selectedClip == span.clip.id)
+                    ClipBar(model: model, clip: span.clip, selected: model.selectedClip == span.clip.id, pps: pps)
                         .frame(width: max(4, span.duration * pps - 3), height: 38)
                         .offset(x: span.start * pps + 1.5, y: 10)
                         .onTapGesture { withAnimation(.snappy) { model.selectedClip = span.clip.id; model.selectedZoom = nil } }
@@ -181,6 +186,7 @@ struct EditTimeline: View {
             .gesture(DragGesture(minimumDistance: 0).onChanged { v in
                 model.seek(Double(v.location.x) / pps)
             })
+            .environment(\.timelineScale, pps)
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.project.zooms)
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.project.clips)
         }
@@ -198,8 +204,10 @@ struct EditTimeline: View {
 }
 
 struct ClipBar: View {
+    let model: EditorModel
     let clip: Clip
     let selected: Bool
+    let pps: Double
 
     var body: some View {
         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -213,6 +221,58 @@ struct ClipBar: View {
                         .padding(.leading, 8)
                 }
             }
+            .overlay(alignment: .leading) { TrimHandle(edge: .leading) { d, from in
+                model.edit("Trim") { $0.trim(clip.id, start: from + d * clip.speed) }
+            } origin: { clip.start } }
+            .overlay(alignment: .trailing) { TrimHandle(edge: .trailing) { d, from in
+                model.edit("Trim") { $0.trim(clip.id, end: from + d * clip.speed) }
+            } origin: { clip.end } }
+    }
+}
+
+/// A drag handle on a timeline bar's edge. Reports the drag in seconds of
+/// the edit and the value the edge had when the drag began.
+struct TrimHandle: View {
+    let edge: HorizontalEdge
+    let onDrag: (Double, Double) -> Void
+    let origin: () -> Double
+    @State private var start: Double?
+    @State private var hover = false
+    @Environment(\.timelineScale) private var pps
+
+    init(edge: HorizontalEdge, onDrag: @escaping (Double, Double) -> Void, origin: @escaping () -> Double) {
+        self.edge = edge
+        self.onDrag = onDrag
+        self.origin = origin
+    }
+
+    var body: some View {
+        Capsule()
+            .fill(.white.opacity(hover || start != nil ? 0.85 : 0))
+            .frame(width: 4)
+            .padding(.vertical, 7)
+            .padding(.horizontal, 3)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                withAnimation(.snappy) { hover = inside }
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global).onChanged { v in
+                if start == nil { start = origin() }
+                onDrag(Double(v.translation.width) / max(pps, 1e-6), start!)
+            }.onEnded { _ in start = nil })
+    }
+}
+
+private struct TimelineScaleKey: EnvironmentKey {
+    static let defaultValue = 1.0
+}
+
+extension EnvironmentValues {
+    /// Points per second of the timeline, for handles that drag in time.
+    var timelineScale: Double {
+        get { self[TimelineScaleKey.self] }
+        set { self[TimelineScaleKey.self] = newValue }
     }
 }
 
@@ -221,7 +281,6 @@ struct ZoomBar: View {
     let zoom: ZoomSegment
     let pps: Double
     @State private var drag: (start: Double, end: Double)?
-    @State private var hover = false
 
     var body: some View {
         let selected = model.selectedZoom == zoom.id
@@ -236,35 +295,22 @@ struct ZoomBar: View {
                     .padding(.leading, 7)
                     .lineLimit(1)
             }
-            .overlay(alignment: .leading) { handle(edge: .leading) }
-            .overlay(alignment: .trailing) { handle(edge: .trailing) }
+            .overlay(alignment: .leading) { TrimHandle(edge: .leading) { d, from in
+                model.updateZoom(zoom.id, name: "Resize Zoom") { $0.start = (from + d).clamped(0, $0.end - 0.3) }
+            } origin: { zoom.start } }
+            .overlay(alignment: .trailing) { TrimHandle(edge: .trailing) { d, from in
+                model.updateZoom(zoom.id, name: "Resize Zoom") {
+                    $0.end = (from + d).clamped($0.start + 0.3, model.project.recording.duration)
+                }
+            } origin: { zoom.end } }
             .scaleEffect(drag != nil ? 1.03 : 1)
             .shadow(color: .black.opacity(drag != nil ? 0.4 : 0.15), radius: drag != nil ? 8 : 2, y: 2)
-            .onHover { h in withAnimation(.snappy) { hover = h } }
             .onTapGesture { withAnimation(.snappy) { model.selectedZoom = zoom.id; model.selectedClip = nil } }
             .gesture(move)
             .contextMenu {
                 Button("Remove Zoom", role: .destructive) { model.removeZoom(zoom.id) }
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.75), value: drag == nil)
-    }
-
-    /// Edge handles resize the zoom.
-    private func handle(edge: HorizontalEdge) -> some View {
-        Rectangle()
-            .fill(.white.opacity(hover ? 0.5 : 0))
-            .frame(width: 5)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle().inset(by: -4))
-            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-            .gesture(DragGesture().onChanged { v in
-                if drag == nil { drag = (zoom.start, zoom.end) }
-                let d = Double(v.translation.width) / pps
-                model.updateZoom(zoom.id, name: "Resize Zoom") { z in
-                    if edge == .leading { z.start = min(drag!.start + d, z.end - 0.3).clamped(0, .infinity) }
-                    else { z.end = max(drag!.end + d, z.start + 0.3) }
-                }
-            }.onEnded { _ in drag = nil })
     }
 
     private var move: some Gesture {

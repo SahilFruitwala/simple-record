@@ -67,6 +67,7 @@ public struct Look: Codable, Hashable, Sendable {
         l.background.inset = l.background.inset.clamped(0, 0.25)
         l.background.corner = l.background.corner.clamped(0, 0.1)
         l.background.shadow = l.background.shadow.clamped(0, 1)
+        l.background.blur = l.background.blur.clamped(0, 0.1)
         l.cursor.size = l.cursor.size.clamped(0.5, 3)
         l.cursor.smoothing = l.cursor.smoothing.clamped(0, 1)
         return l

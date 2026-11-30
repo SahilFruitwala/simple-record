@@ -167,6 +167,21 @@ final class EditProjectTests: XCTestCase {
         XCTAssertEqual(p.clips.count, 1, "the last clip stays")
     }
 
+    func testTrimStaysOffNeighbours() {
+        var p = project()
+        p.split(at: 5)
+        let (a, b) = (p.clips[0].id, p.clips[1].id)
+        p.trim(a, end: 7)
+        XCTAssertEqual(p.clips[0].end, 5, accuracy: 1e-9, "can't run into the next clip")
+        p.trim(a, end: 4)
+        p.trim(b, start: 2)
+        XCTAssertEqual(p.clips[1].start, 4, accuracy: 1e-9, "can't run into the previous clip")
+        p.trim(b, end: 99)
+        XCTAssertEqual(p.clips[1].end, 10, accuracy: 1e-9)
+        p.trim(a, start: 3.99)
+        XCTAssertEqual(p.clips[0].start, 4 - EditProject.minClip, accuracy: 1e-9)
+    }
+
     func testRoundTripsThroughJSON() throws {
         var p = project()
         p.zooms = [ZoomSegment(start: 1, end: 3, level: 2, focus: [Focus(t: 0, x: 0.3, y: 0.4)], followsCursor: true)]
@@ -220,5 +235,23 @@ final class TrackTests: XCTestCase {
         let cursor = snap.layers.first { if case .cursor = $0.placed.content { return true }; return false }!
         XCTAssertGreaterThan(cursor.rectClose.x, 0)
         XCTAssertLessThan(cursor.rectClose.x, 1920)
+    }
+}
+
+final class VerticalTests: XCTestCase {
+    func testVerticalScreenCoversAndFollowsFocus() {
+        let f = SceneTemplate.vertical.resolve(Env(w: 1080, h: 1920, screenAspect: 16.0 / 10.0))
+        let screen = f.screenLayer!
+        XCTAssertEqual(screen.rect.w, 1080)
+        XCTAssertTrue(screen.covers)
+        let left = screen.visibleSource(screen.rect, sourceAspect: 1.6, focus: Point(0, 0.5))
+        let right = screen.visibleSource(screen.rect, sourceAspect: 1.6, focus: Point(1, 0.5))
+        XCTAssertEqual(left.x, 0, accuracy: 1e-9)
+        XCTAssertEqual(right.maxX, 1, accuracy: 1e-9)
+        XCTAssertEqual(left.w, screen.rect.aspect / 1.6, accuracy: 1e-9, "same shape as the box")
+        // Zoom applies inside the crop.
+        let zoomed = screen.visibleSource(screen.rect, sourceAspect: 1.6, zoom: .at(level: 2, x: 0.5, y: 0.5),
+                                          focus: Point(0, 0.5))
+        XCTAssertEqual(zoomed.w, left.w / 2, accuracy: 1e-9)
     }
 }

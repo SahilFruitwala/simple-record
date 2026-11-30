@@ -61,7 +61,8 @@ public final class Compositor: @unchecked Sendable {
     /// Encodes the frame into `target`, scaled from the snapshot's size to
     /// the target's.
     public func encode(_ snap: RenderSnapshot, textures: TextureProvider, into target: MTLTexture,
-                       commandBuffer: MTLCommandBuffer, backgroundImage: SourceTexture? = nil) {
+                       commandBuffer: MTLCommandBuffer) {
+        let backgroundImage = textures.backgroundImage
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare
@@ -137,12 +138,7 @@ public final class Compositor: @unchecked Sendable {
             let sa = source.aspect
             rOpen = p.drawnRect(rOpen, sourceAspect: sa)
             rClose = p.drawnRect(rClose, sourceAspect: sa)
-            uvOpen = p.sourceCrop(rOpen, sourceAspect: sa)
-            uvClose = p.sourceCrop(rClose, sourceAspect: sa)
-            if p.content == .screen {
-                uvOpen = sub(uvOpen, snap.zoomOpen.rect)
-                uvClose = sub(uvClose, snap.zoomClose.rect)
-            }
+            (uvOpen, uvClose) = snap.visibleSource(layer, open: rOpen, close: rClose, sourceAspect: sa)
         case .cursor:
             guard source != nil else { return nil }
             content = 3
@@ -201,11 +197,6 @@ public final class Compositor: @unchecked Sendable {
         travel = max(travel, opacity * 8)
         return travel < 0.75 ? 1 : Int((travel / 1.25).rounded(.up)).clamped(2, maxTaps)
     }
-}
-
-/// `inner` (0-1 of `outer`) in `outer`'s coordinates.
-func sub(_ outer: Rect, _ inner: Rect) -> Rect {
-    Rect(x: outer.x + inner.x * outer.w, y: outer.y + inner.y * outer.h, w: inner.w * outer.w, h: inner.h * outer.h)
 }
 
 func v4(_ r: Rect) -> SIMD4<Float> {

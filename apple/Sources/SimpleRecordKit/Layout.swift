@@ -346,9 +346,15 @@ extension Placed {
         covers || sameAspect(sourceAspect, r.aspect) ? r : contain(sourceAspect, r)
     }
 
-    /// The part of the source (0-1) shown when the layer is at `r`.
-    public func sourceCrop(_ r: Rect, sourceAspect: Double) -> Rect {
-        covers ? coverCrop(sourceAspect: sourceAspect, boxAspect: r.aspect) : Rect(x: 0, y: 0, w: 1, h: 1)
+    /// The part of the source (0-1) shown when the layer is at `r`: cropped
+    /// to cover the box around `focus`, then the screen's zoom inside that.
+    /// The compositor samples it and the pointer overlay maps through it, so
+    /// they always agree.
+    public func visibleSource(_ r: Rect, sourceAspect: Double, zoom: ZoomView = .identity,
+                              focus: Point = .center) -> Rect {
+        let crop = covers ? coverCrop(sourceAspect: sourceAspect, boxAspect: r.aspect, center: focus)
+                          : Rect(x: 0, y: 0, w: 1, h: 1)
+        return content == .screen ? subRect(crop, zoom.rect) : crop
     }
 }
 
@@ -426,6 +432,12 @@ extension SceneTemplate {
             let inset = (m * 1.5).rounded()
             let r = contain(sa, Rect(x: inset, y: inset, w: w - 2 * inset, h: h - 2 * inset))
             layers = [screen(r, rounded(r)), overlay()]
+        case .vertical where h > w:
+            // Shorts: the screen edge to edge on top, cropped to follow the
+            // pointer, the camera below.
+            let top = (h * 0.5).rounded()
+            layers = [Placed(key: "screen", content: .screen, rect: Rect(x: 0, y: 0, w: w, h: top), fit: .cover),
+                      cam(Rect(x: 0, y: top, w: w, h: h - top), .cover, Style())]
         case .sideBySide, .camScreen, .vertical:
             var (s, c) = sideBySideBoxes(w: w, h: h, m: m, sa: sa, vertical: self == .vertical)
             if self == .camScreen { (s, c) = swapPlaces(s, c) }
