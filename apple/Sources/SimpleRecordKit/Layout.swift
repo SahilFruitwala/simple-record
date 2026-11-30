@@ -416,6 +416,10 @@ public enum Content: Codable, Hashable, Sendable {
     case image(path: String)
     /// A movie file, looping (an overlay layer).
     case video(path: String)
+    /// A live source other than the main screen and camera, by key
+    /// (`camera:<device id>`, `display:<display id>`): live from the device,
+    /// in the edit from the file it was recorded to.
+    case feed(String)
     case text(String, color: RGB)
     /// The pointer, drawn from the recorded cursor images (by index).
     case cursor(Int)
@@ -523,13 +527,16 @@ extension SceneTemplate {
                    effects: pip.effects.isIdentity ? nil : pip.effects.normalized)
         }
         func camStyle(_ r: Rect) -> Style {
+            if pip.effects.removeBackground { return Style() }
             var s = rounded(r)
             s.border = pip.border
             s.borderColor = pip.borderColor
             return s
         }
         func overlay() -> Placed {
-            cam(pip.rect(w: w, h: h, camAspect: env.camAspect), .cover, pip.style)
+            // Cut out of the background, you stand free: no frame, border or shadow box.
+            let style = pip.effects.removeBackground ? Style() : pip.style
+            return cam(pip.rect(w: w, h: h, camAspect: env.camAspect), .cover, style)
         }
         func mainScreen() -> Placed {
             let i = (mn * env.background.inset.clamped(0, 0.25)).rounded()

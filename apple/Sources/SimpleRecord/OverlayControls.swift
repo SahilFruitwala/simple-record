@@ -4,8 +4,18 @@ import SwiftUI
 
 /// Your own layers over the scene: add text, a picture or a colour block,
 /// then place, fade, round, hide, reorder or remove them.
+/// A camera or display that can be added as a layer.
+struct FeedChoice: Identifiable, Hashable {
+    enum Kind: Hashable { case camera(String), display(UInt32) }
+    var kind: Kind
+    var name: String
+    var id: String { "\(kind)" }
+}
+
 struct OverlayControls: View {
     @Binding var overlays: [OverlayLayer]
+    /// Cameras and displays to offer (only where they can be recorded).
+    var feeds: [FeedChoice] = []
     @State private var selected: UUID?
 
     var body: some View {
@@ -22,6 +32,18 @@ struct OverlayControls: View {
                 Button("Text") { add(.newText()) }
                 Button("Picture…") { choosePicture() }
                 Button("Video…") { chooseVideo() }
+                if !feeds.isEmpty {
+                    Menu("Camera or Display") {
+                        ForEach(feeds) { f in
+                            Button(f.name) {
+                                switch f.kind {
+                                case .camera(let id): add(.newCamera(id: id, name: f.name))
+                                case .display(let id): add(.newDisplay(id: id, name: f.name))
+                                }
+                            }
+                        }
+                    }
+                }
                 Button("Colour Block") { add(.newColor()) }
             } label: {
                 Label("Add Layer", systemImage: "plus")
@@ -114,6 +136,9 @@ struct OverlayEditor: View {
             case .image(let path), .video(let path):
                 Text(URL(fileURLWithPath: path).lastPathComponent)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            case .camera, .display:
+                Text("Live, and recorded with the screen. Add it before you start recording.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             HStack(spacing: 6) {
                 ForEach(Anchor.allCases, id: \.self) { a in

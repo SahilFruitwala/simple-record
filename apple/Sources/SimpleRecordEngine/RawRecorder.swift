@@ -13,6 +13,10 @@ final class RawRecorder: @unchecked Sendable {
     let fps: Int
     private let screen: MovieWriter
     private let camera: MovieWriter?
+    /// Extra cameras and displays, by feed key.
+    private let feeds: [String: MovieWriter]
+    /// Feed key to file name in the package.
+    let feedFiles: [String: String]
     private let queue = DispatchQueue(label: "record.write", qos: .userInitiated)
     let systemAudioTrack: Int?
     let micTrack: Int?
@@ -25,7 +29,8 @@ final class RawRecorder: @unchecked Sendable {
     static func hostNow() -> CMTime { CMClockGetTime(CMClockGetHostTimeClock()) }
 
     init(files: ProjectFiles, fps: Int, screenSize: (Int, Int), cameraSize: (Int, Int)?, systemAudio: Bool,
-         microphone: Bool, firstScreen: CVPixelBuffer?, firstCamera: CVPixelBuffer?) throws {
+         microphone: Bool, firstScreen: CVPixelBuffer?, firstCamera: CVPixelBuffer?,
+         feedSizes: [String: (Int, Int)] = [:]) throws {
         self.files = files
         self.fps = fps
         try files.create()
@@ -45,9 +50,22 @@ final class RawRecorder: @unchecked Sendable {
         } else {
             camera = nil
         }
+        var writers: [String: MovieWriter] = [:], names: [String: String] = [:]
+        for (i, (key, size)) in feedSizes.sorted(by: { $0.key < $1.key }).enumerated() {
+            let name = "feed-\(i + 1).mov"
+            let (w, h) = (size.0 & ~1, size.1 & ~1)
+            guard w > 16, h > 16 else { continue }
+            let mbps = (Double(w * h) / 1_000_000 * 6).clamped(8, 40)
+            writers[key] = try MovieWriter(url: files.folder.appendingPathComponent(name), width: w, height: h,
+                                           fps: fps, codec: .hevc, megabits: mbps)
+            names[key] = name
+        }
+        feeds = writers
+        feedFiles = names
         start = Self.hostNow()
         screen.start(at: .zero)
         camera?.start(at: .zero)
+        for w in feeds.values { w.start(at: .zero) }
         // The screen only sends frames when it changes: start with the
         // picture it shows now.
         if let firstScreen { screenFrame(firstScreen, at: start) }
@@ -95,6 +113,12 @@ final class RawRecorder: @unchecked Sendable {
         queue.async { camera.append(frame.value, at: t) }
     }
 
+    func feedFrame(_ key: String, _ pb: CVPixelBuffer, at host: CMTime) {
+        guard let w = feeds[key], let t = recordingTime(host) else { return }
+        let frame = Unchecked(pb)
+        queue.async { w.append(frame.value, at: t) }
+    }
+
     func audio(_ sb: CMSampleBuffer, kind: ScreenCapture.AudioKind) {
         guard let track = kind == .system ? systemAudioTrack : micTrack,
               recordingTime(sb.presentationTimeStamp) != nil else { return }
@@ -109,6 +133,7 @@ final class RawRecorder: @unchecked Sendable {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in queue.async { c.resume() } }
         try await screen.finish(at: end)
         try? await camera?.finish(at: end)
+        for w in feeds.values { try? await w.finish(at: end) }
         return end.seconds
     }
 }

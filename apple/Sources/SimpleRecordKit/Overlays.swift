@@ -7,8 +7,21 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
     public enum Kind: Codable, Hashable, Sendable {
         case image(path: String)
         case video(path: String)
+        /// Another camera, live and recorded.
+        case camera(id: String, name: String)
+        /// Another display, live and recorded.
+        case display(id: UInt32, name: String)
         case text(String, color: RGB)
         case color(RGB)
+    }
+
+    /// The live source this layer shows, if it's a camera or display.
+    public var feedKey: String? {
+        switch kind {
+        case .camera(let id, _): "camera:\(id)"
+        case .display(let id, _): "display:\(id)"
+        default: nil
+        }
     }
 
     public var id = UUID()
@@ -31,6 +44,7 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
     public var label: String {
         switch kind {
         case .image(let path), .video(let path): URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        case .camera(_, let name), .display(_, let name): name
         case .text(let s, _): s.isEmpty ? "Text" : s
         case .color: "Colour"
         }
@@ -40,6 +54,8 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
         switch kind {
         case .image: "photo"
         case .video: "film"
+        case .camera: "video"
+        case .display: "display"
         case .text: "textformat"
         case .color: "square.fill"
         }
@@ -56,6 +72,29 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
 
     public static func newVideo(_ path: String) -> OverlayLayer {
         OverlayLayer(kind: .video(path: path), x: 0.7, y: 0.06, width: 0.25, height: 0.25)
+    }
+
+    public static func newCamera(id: String, name: String) -> OverlayLayer {
+        var l = OverlayLayer(kind: .camera(id: id, name: name), x: 0.04, y: 0.06, width: 0.22, height: 0.22)
+        l.roundness = 0.3
+        l.shadow = 0.6
+        return l
+    }
+
+    public static func newDisplay(id: UInt32, name: String) -> OverlayLayer {
+        var l = OverlayLayer(kind: .display(id: id, name: name), x: 0.6, y: 0.55, width: 0.36, height: 0.36)
+        l.roundness = 0.06
+        l.shadow = 0.6
+        return l
+    }
+
+    /// The live sources this look's overlays show, by key.
+    public static func feedKeys(_ overlays: [OverlayLayer]) -> [String] {
+        var seen = Set<String>()
+        return overlays.compactMap { l in
+            guard !l.hidden, let k = l.feedKey, seen.insert(k).inserted else { return nil }
+            return k
+        }
     }
 
     /// Movie files this look's overlays play.
@@ -77,6 +116,7 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
         switch kind {
         case .image(let path): .image(path: path)
         case .video(let path): .video(path: path)
+        case .camera, .display: .feed(feedKey ?? "")
         case .text(let s, let c): .text(s, color: c)
         case .color(let c): .color(c)
         }

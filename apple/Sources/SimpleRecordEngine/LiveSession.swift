@@ -53,6 +53,7 @@ public final class LiveSession: @unchecked Sendable {
     private let renderQueue = DispatchQueue(label: "live.render", qos: .userInteractive)
     private let animator = SceneAnimator()
     private let videoPlayers = VideoLayerPlayers()
+    private let feeds = FeedSources()
     private var look = Look()
     /// The announcement on screen, timed on the host clock (render queue).
     private var liveAnnouncement: ShownAnnouncement?
@@ -84,6 +85,9 @@ public final class LiveSession: @unchecked Sendable {
         camera.onFrame = { [weak self] pb, t in
             self?.cameraFrame.value = pb
             self?.recorder?.cameraFrame(pb, at: t)
+        }
+        feeds.onFrame = { [weak self] key, pb, t in
+            self?.recorder?.feedFrame(key, pb, at: t)
         }
         screen.onAudio = { [weak self] sb, kind in
             self?.levels.update(sb, kind: kind)
@@ -135,6 +139,7 @@ public final class LiveSession: @unchecked Sendable {
             sceneLog.append(SceneChange(time: t, scene: s.look.scene, pip: s.look.pip))
         }
         videoPlayers.play(OverlayLayer.videoPaths(s.look.overlays))
+        feeds.run(OverlayLayer.feedKeys(s.look.overlays), mainCameraID: camera.deviceID)
         renderQueue.async { [self] in
             look = s.look
             self.hasCamera = hasCamera
@@ -181,7 +186,7 @@ public final class LiveSession: @unchecked Sendable {
             if let c = cam, look.pip.effects.removeBackground { cam = FrameFilters.shared.cutOut(c) ?? c }
             let frame = FrameTextures(metal: metal, screen: screenFrame.value, camera: cam, cursors: textures,
                                       background: BackgroundImages.shared.texture(for: look.background, aspect: size.w / size.h),
-                                      videos: videoPlayers.frames())
+                                      videos: layerFrames(camera: cam))
             guard let cb = metal.queue.makeCommandBuffer() else { return }
             compositor.encode(snap, textures: frame, into: drawable.texture, commandBuffer: cb)
             previewInFlight = true
@@ -215,6 +220,14 @@ public final class LiveSession: @unchecked Sendable {
         snap.focusClose = focus2D.value
         CursorOverlay.add(to: &snap, sourceAspect: Double(src.0) / Double(max(src.1, 1)), open: open, close: close,
                           images: images, pointsWide: pointsWide, style: look.cursor, ripples: [])
+    }
+
+    /// Frames for video and feed layers; a feed of the main camera shows
+    /// the main camera's frames.
+    private func layerFrames(camera cam: CVPixelBuffer?) -> [String: CVPixelBuffer] {
+        var v = videoPlayers.frames().merging(feeds.frames()) { a, _ in a }
+        if let id = camera.deviceID, let cam { v["camera:\(id)"] = cam }
+        return v
     }
 
     // MARK: Announcements
@@ -272,7 +285,8 @@ public final class LiveSession: @unchecked Sendable {
         let camSize = s.camera ? cameraFrame.size.map { evenSize(aspect: Double($0.0) / Double($0.1), longSide: min(max($0.0, $0.1), 1920)) } : nil
         let r = try RawRecorder(files: files, fps: s.fps, screenSize: (screenSize.0 & ~1, screenSize.1 & ~1),
                                 cameraSize: camSize, systemAudio: s.systemAudio, microphone: s.microphone,
-                                firstScreen: screenFrame.value, firstCamera: s.camera ? cameraFrame.value : nil)
+                                firstScreen: screenFrame.value, firstCamera: s.camera ? cameraFrame.value : nil,
+                                feedSizes: feeds.frameSizes())
         recorder = r
         Log.record.info("Recording \(files.folder.lastPathComponent, privacy: .public): screen \(screenSize.0)x\(screenSize.1), camera \(camSize != nil), \(s.fps) fps")
         cursorLog = []
@@ -319,7 +333,9 @@ public final class LiveSession: @unchecked Sendable {
         let info = RecordingInfo(fps: r.fps, duration: duration, screenWidth: screenSize.0 & ~1,
                                  screenHeight: screenSize.1 & ~1, cameraWidth: cam?.0, cameraHeight: cam?.1,
                                  systemAudioTrack: r.systemAudioTrack, micTrack: r.micTrack)
-        var project = EditProject(name: r.files.folder.deletingPathExtension().lastPathComponent, recording: info,
+        var recInfo = info
+        recInfo.feeds = r.feedFiles.isEmpty ? nil : r.feedFiles
+        var project = EditProject(name: r.files.folder.deletingPathExtension().lastPathComponent, recording: recInfo,
                                   look: recordedLook ?? s.look)
         project.sceneChanges = sceneLog
         project.announcements = announceLog

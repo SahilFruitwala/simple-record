@@ -91,6 +91,7 @@ public final class FrameTextures: TextureProvider {
         case .cursor(let i): cursors?.texture(i).map { SourceTexture($0, premultiplied: true) }
         case .image, .text: OverlayTextures.shared.texture(for: content)
         case .video(let path): videos[path]
+        case .feed(let key): videos[key]
         default: nil
         }
     }

@@ -164,7 +164,8 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     LookInspector(look: $model.settings.look, hasCamera: model.settings.camera, cameras: model.cameras,
-                                  cameraID: $model.settings.cameraID, lockCanvas: model.status.recording)
+                                  cameraID: $model.settings.cameraID, lockCanvas: model.status.recording,
+                                  feeds: model.feedChoices)
                     AnnouncePanel()
                     if !model.recentProjects.isEmpty {
                         InspectorSection("Recent") {

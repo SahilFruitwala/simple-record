@@ -216,3 +216,26 @@ final class VideoLayerTests: XCTestCase {
         XCTAssertEqual(f.layers.last?.fit, .contain)
     }
 }
+
+final class FeedAndCutoutTests: XCTestCase {
+    func testFeedLayersUseKeys() {
+        let layers: [OverlayLayer] = [.newCamera(id: "abc", name: "Desk Cam"), .newDisplay(id: 7, name: "LG"),
+                                      .newCamera(id: "abc", name: "Desk Cam")]
+        XCTAssertEqual(OverlayLayer.feedKeys(layers), ["camera:abc", "display:7"])
+        var look = Look()
+        look.scene = .screen
+        look.overlays = layers
+        let f = look.frame(w: 1920, h: 1080, screenAspect: 16.0 / 9, camAspect: 16.0 / 9, hasCamera: false)
+        XCTAssertTrue(f.layers.contains { $0.content == .feed("display:7") })
+    }
+
+    func testCutOutCameraHasNoFrameOrShadow() {
+        var look = Look()
+        look.scene = .screenCam
+        look.pip.effects.removeBackground = true
+        let f = look.frame(w: 1920, h: 1080, screenAspect: 16.0 / 9, camAspect: 16.0 / 9, hasCamera: true)
+        let cam = f.layers.first { $0.content == .camera }!
+        XCTAssertEqual(cam.style.shadow, 0)
+        XCTAssertEqual(cam.style.shape, .rect)
+    }
+}

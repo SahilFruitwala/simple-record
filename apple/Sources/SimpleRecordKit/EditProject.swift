@@ -30,6 +30,9 @@ public struct RecordingInfo: Codable, Hashable, Sendable {
     /// Which audio track of `screen.mov` holds what (nil when not recorded).
     public var systemAudioTrack: Int?
     public var micTrack: Int?
+    /// Extra cameras and displays recorded for layers: feed key to file name
+    /// in the package.
+    public var feeds: [String: String]? = nil
 
     public init(fps: Int, duration: Double, screenWidth: Int, screenHeight: Int, cameraWidth: Int? = nil,
                 cameraHeight: Int? = nil, systemAudioTrack: Int? = nil, micTrack: Int? = nil) {

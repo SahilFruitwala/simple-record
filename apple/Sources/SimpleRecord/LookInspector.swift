@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import UniformTypeIdentifiers
 import SimpleRecordKit
@@ -13,6 +14,8 @@ struct LookInspector: View {
     @Binding var cameraID: String?
     /// The canvas can't change mid-recording.
     var lockCanvas = false
+    /// Extra cameras and displays that can be layers (the recorder only).
+    var feeds: [FeedChoice] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -23,7 +26,7 @@ struct LookInspector: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
             InspectorSection("Style") { StyleControls(background: $look.background, scene: look.scene) }
-            InspectorSection("Layers") { OverlayControls(overlays: $look.overlays) }
+            InspectorSection("Layers") { OverlayControls(overlays: $look.overlays, feeds: feeds) }
             InspectorSection("Pointer") { CursorControls(cursor: $look.cursor) }
             InspectorSection("Motion") {
                 LabeledSlider(title: "Motion blur", value: $look.shutterAngle, range: 0...360, format: .degrees)
@@ -215,6 +218,10 @@ struct CameraEffectsControls: View {
                     Text("Cuts you out of your room, no green screen").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Button("macOS Video Effects…") {
+                AVCaptureDevice.showSystemUserInterface(.videoEffects)
+            }
+            .help("Portrait blur, Studio Light and background replacement from macOS, applied to the camera itself")
             Toggle("Green screen", isOn: $effects.chromaKey)
             if effects.chromaKey {
                 HStack {

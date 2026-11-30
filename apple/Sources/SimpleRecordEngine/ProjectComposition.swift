@@ -197,7 +197,17 @@ public struct ProjectComposition: @unchecked Sendable {
                 videoLayers.append((v, t, path))
             }
         }
-        let videoTracks = Dictionary(uniqueKeysWithValues: videoLayers.map { ($0.2, $0.1.trackID) })
+        var videoTracks = Dictionary(uniqueKeysWithValues: videoLayers.map { ($0.2, $0.1.trackID) })
+        // Extra cameras and displays recorded with the screen: cut like it.
+        for (key, name) in project.recording.feeds ?? [:] {
+            let url = files.folder.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: url.path),
+                  let v = try await open(url).loadTracks(withMediaType: .video).first,
+                  let t = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { continue }
+            sources.append((v, t))
+            videoTracks[key] = t.trackID
+        }
 
         let timescale: CMTimeScale = 600
         func time(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: timescale) }

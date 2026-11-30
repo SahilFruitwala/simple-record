@@ -135,6 +135,12 @@ final class AppModel {
         await restartSources()
     }
 
+    /// Cameras (other than the main one) and displays that can be layers.
+    var feedChoices: [FeedChoice] {
+        cameras.filter { $0.id != settings.cameraID }.map { FeedChoice(kind: .camera($0.id), name: $0.name) }
+            + displays.map { FeedChoice(kind: .display($0.id), name: $0.name) }
+    }
+
     /// Drag out the part of the display to record.
     func chooseRegion() {
         guard !status.recording else { return }

@@ -126,7 +126,7 @@ moved (1 to 24); a still layer takes one.
 | 2c | Live layout changes while recording: each switch is saved with its time (`EditProject.sceneChanges`) and glides over 0.5 s in the editor and export. | Done (unit-tested; not yet used on a Mac) |
 | 2b | Camera pinned to the top or bottom edge on landscape frames (done), device frames (needs artwork). | Partly done |
 | 3 | Blur regions, captions (Speech framework, on device; .srt export), mic enhancement (voice isolation, noise gate), mic monitoring, background music (loop, fade), webcam background removal (Vision person segmentation). | Done (unit-tested; not yet used on a Mac) |
-| 4 | Overlay layers: text, picture, colour, looping video (done: Look › Layers). Announcements: lower third and full screen, text, picture or countdown, live and kept in the recording (done). Region capture (done: File › Record Area…, ⇧⌘A; Settings › Area) and window capture (done), multiple cameras, custom scenes with image/text layers, announcements. | |
+| 4 | Overlay layers: text, picture, colour, looping video, other cameras and displays (live and recorded) (done: Look › Layers). Announcements: lower third and full screen, text, picture or countdown, live and kept in the recording (done). Region capture (done: File › Record Area…, ⇧⌘A; Settings › Area) and window capture (done), multiple cameras, custom scenes with image/text layers, announcements. | |
 | 5 | Live: replay buffer, RTMP/SRT/WHIP streaming (port of `zerorec/src/live`). | |
 | 6 | Parity check against the Rust app, then remove it, `zerorec/` and `vendor/`, and move release to the Swift build. | |
 
