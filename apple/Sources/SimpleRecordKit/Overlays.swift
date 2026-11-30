@@ -11,6 +11,8 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
         case camera(id: String, name: String)
         /// Another display, live and recorded.
         case display(id: UInt32, name: String)
+        /// A web page (chat, alerts, a dashboard), live and recorded.
+        case web(url: String)
         case text(String, color: RGB)
         case color(RGB)
     }
@@ -20,6 +22,7 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
         switch kind {
         case .camera(let id, _): "camera:\(id)"
         case .display(let id, _): "display:\(id)"
+        case .web(let url): "web:\(url)"
         default: nil
         }
     }
@@ -45,6 +48,7 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
         switch kind {
         case .image(let path), .video(let path): URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         case .camera(_, let name), .display(_, let name): name
+        case .web(let url): URL(string: url)?.host ?? url
         case .text(let s, _): s.isEmpty ? "Text" : s
         case .color: "Colour"
         }
@@ -56,6 +60,7 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
         case .video: "film"
         case .camera: "video"
         case .display: "display"
+        case .web: "globe"
         case .text: "textformat"
         case .color: "square.fill"
         }
@@ -88,6 +93,10 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
         return l
     }
 
+    public static func newWeb(_ url: String) -> OverlayLayer {
+        OverlayLayer(kind: .web(url: url), x: 0.62, y: 0.06, width: 0.34, height: 0.34)
+    }
+
     /// The live sources this look's overlays show, by key.
     public static func feedKeys(_ overlays: [OverlayLayer]) -> [String] {
         var seen = Set<String>()
@@ -116,7 +125,7 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
         switch kind {
         case .image(let path): .image(path: path)
         case .video(let path): .video(path: path)
-        case .camera, .display: .feed(feedKey ?? "")
+        case .camera, .display, .web: .feed(feedKey ?? "")
         case .text(let s, let c): .text(s, color: c)
         case .color(let c): .color(c)
         }

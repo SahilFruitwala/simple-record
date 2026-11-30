@@ -9,6 +9,7 @@ public final class FeedSources: @unchecked Sendable {
     private enum Source {
         case camera(CameraCapture)
         case display(ScreenCapture)
+        case web(WebFeed)
     }
 
     private let lock = NSLock()
@@ -36,6 +37,7 @@ public final class FeedSources: @unchecked Sendable {
             switch s {
             case .camera(let c): c.stop()
             case .display(let d): Task { await d.stop() }
+            case .web(let w): Task { @MainActor in w.stop() }
             }
         }
         for key in new {
@@ -57,6 +59,15 @@ public final class FeedSources: @unchecked Sendable {
                 cam.onFrame = deliver
                 do { try cam.start(deviceID: parts[1]) } catch { continue }
                 lock.lock(); sources[key] = .camera(cam); lock.unlock()
+            } else if parts[0] == "web", let url = URL(string: parts[1]) {
+                // WebKit lives on the main thread.
+                let make = { [weak self] in
+                    MainActor.assumeIsolated {
+                        let feed = WebFeed(url: url, deliver: deliver)
+                        self?.lock.lock(); self?.sources[key] = .web(feed); self?.lock.unlock()
+                    }
+                }
+                if Thread.isMainThread { make() } else { DispatchQueue.main.async(execute: make) }
             } else if parts[0] == "display", let id = UInt32(parts[1]) {
                 let screen = ScreenCapture()
                 screen.onFrame = deliver

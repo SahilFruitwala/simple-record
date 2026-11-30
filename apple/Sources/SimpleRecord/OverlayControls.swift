@@ -33,6 +33,9 @@ struct OverlayControls: View {
                 Button("Picture…") { choosePicture() }
                 Button("Video…") { chooseVideo() }
                 if !feeds.isEmpty {
+                    Button("Web Page…") { askURL() }
+                }
+                if !feeds.isEmpty {
                     Menu("Camera or Display") {
                         ForEach(feeds) { f in
                             Button(f.name) {
@@ -104,6 +107,24 @@ struct OverlayControls: View {
         overlays.swapAt(i, j)
     }
 
+    private func askURL() {
+        let alert = NSAlert()
+        alert.messageText = "Web page layer"
+        alert.informativeText = "A page to show live, like a chat or an alert box. It's recorded with the screen."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "https://"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Add")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        var s = field.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !s.isEmpty else { return }
+        if !s.contains("://") { s = "https://" + s }
+        guard let url = URL(string: s), url.scheme == "https" || url.scheme == "http" else { return }
+        add(.newWeb(url.absoluteString))
+    }
+
     private func chooseVideo() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie]
@@ -136,6 +157,10 @@ struct OverlayEditor: View {
             case .image(let path), .video(let path):
                 Text(URL(fileURLWithPath: path).lastPathComponent)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            case .web(let url):
+                Text(url).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text("Live, and recorded with the screen. Add it before you start recording.")
+                    .font(.caption).foregroundStyle(.secondary)
             case .camera, .display:
                 Text("Live, and recorded with the screen. Add it before you start recording.")
                     .font(.caption).foregroundStyle(.secondary)

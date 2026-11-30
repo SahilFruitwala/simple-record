@@ -239,3 +239,11 @@ final class FeedAndCutoutTests: XCTestCase {
         XCTAssertEqual(cam.style.shape, .rect)
     }
 }
+
+final class WebLayerTests: XCTestCase {
+    func testWebLayerIsAFeed() {
+        let l = OverlayLayer.newWeb("https://example.com/chat")
+        XCTAssertEqual(l.feedKey, "web:https://example.com/chat")
+        XCTAssertEqual(l.label, "example.com")
+    }
+}

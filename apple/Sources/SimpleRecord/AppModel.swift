@@ -30,6 +30,22 @@ final class AppModel {
     }
 
     var status = LiveStatus()
+    /// Studio mode: the sidebar edits `nextLook`; `settings.look` (live)
+    /// changes only on Go Live.
+    var studio = false {
+        didSet { if studio != oldValue { nextLook = settings.look } }
+    }
+    var nextLook = Look()
+
+    /// Takes the next look live: the scene glides to it.
+    func goLive() {
+        guard studio else { return }
+        var next = nextLook
+        // The frame can't change while recording.
+        if status.recording { next.canvas = settings.look.canvas; next.canvasChosen = settings.look.canvasChosen }
+        settings.look = next
+        nextLook = next
+    }
     /// The announcement being set up in the sidebar, remembered between launches.
     var announcement: Announcement = {
         guard let d = UserDefaults.standard.data(forKey: "announcement"),

@@ -163,7 +163,8 @@ struct ContentView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    LookInspector(look: $model.settings.look, hasCamera: model.settings.camera, cameras: model.cameras,
+                    StudioPanel()
+                    LookInspector(look: model.studio ? $model.nextLook : $model.settings.look, hasCamera: model.settings.camera, cameras: model.cameras,
                                   cameraID: $model.settings.cameraID, lockCanvas: model.status.recording,
                                   feeds: model.feedChoices)
                     AnnouncePanel()
