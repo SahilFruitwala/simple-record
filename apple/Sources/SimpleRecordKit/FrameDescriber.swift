@@ -185,10 +185,15 @@ public enum FrameDescriber {
     /// The frame showing recording time `s`; `shutter` is the motion blur
     /// interval in seconds of the recording.
     public static func describe(_ project: EditProject, motion: ProjectMotion, at s: Double, shutter: Double,
-                                width: Double, height: Double) -> RenderSnapshot {
+                                width: Double, height: Double,
+                                blendFrom: (project: EditProject, progress: Double)? = nil) -> RenderSnapshot {
         let look = project.look
         let rec = project.recording
-        let frame = project.frame(at: s, width: width, height: height)
+        var base = project.frame(at: s, width: width, height: height)
+        if let b = blendFrom {
+            base = Frame.blend(b.project.frame(at: s, width: width, height: height), base, easeInOut(b.progress))
+        }
+        let frame = base
             .adding(caption: project.caption(at: s), style: project.captionStyle, w: width, h: height)
         let s0 = max(0, s - shutter)
         let zc = motion.zoom.value(at: s), zo = motion.zoom.value(at: s0)

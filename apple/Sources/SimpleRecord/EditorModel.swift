@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import AppKit
+import QuartzCore
 import Observation
 import SimpleRecordEngine
 import SimpleRecordKit
@@ -29,6 +30,7 @@ final class EditorModel {
     var error: String?
 
     private var timeObserver: Any?
+    @ObservationIgnored private var glideTask: Task<Void, Never>?
     private var rebuildTask: Task<Void, Never>?
     /// What the composition is built from: clips and sound (looks and zooms
     /// only change how frames are drawn).
@@ -86,7 +88,7 @@ final class EditorModel {
         undoManager?.setActionName(name)
         project = p
         try? files.save(p)
-        refresh()
+        refresh(from: old)
     }
 
     /// A binding to part of the project whose changes are undoable edits.
@@ -98,13 +100,35 @@ final class EditorModel {
 
     /// Looks and zooms only change how frames are drawn: swap the render
     /// state and redraw. Cuts and speed change the timeline: rebuild it.
-    private func refresh() {
-        box.current = ProjectRenderState(project: project, log: log, cursors: cursors, compositor: compositor)
+    private func refresh(from old: EditProject? = nil) {
+        // A layout change glides in the preview, as it does while recording.
+        let glide = old.flatMap { o -> EditProject? in
+            o.look.canvas == project.look.canvas && (o.look.scene != project.look.scene || o.look.pip != project.look.pip
+                || o.look.background != project.look.background) ? o : nil
+        }
+        box.current = ProjectRenderState(project: project, log: log, cursors: cursors, compositor: compositor,
+                                         glideFrom: glide)
+        if glide != nil { animateRedraws() }
         if structure != compositionStructure || player.currentItem == nil
             || player.currentItem?.videoComposition?.renderSize != renderSize {
             rebuild()
         } else if let item = player.currentItem, let v = item.videoComposition?.mutableCopy() as? AVVideoComposition {
             item.videoComposition = v // redraws the current frame
+        }
+    }
+
+    /// Redraws the paused frame through a glide (playing redraws anyway).
+    private func animateRedraws() {
+        glideTask?.cancel()
+        glideTask = Task {
+            let end = CACurrentMediaTime() + sceneTransition + 0.05
+            while CACurrentMediaTime() < end, !Task.isCancelled {
+                if player.rate == 0, let item = player.currentItem,
+                   let v = item.videoComposition?.mutableCopy() as? AVVideoComposition {
+                    item.videoComposition = v
+                }
+                try? await Task.sleep(nanoseconds: 16_000_000)
+            }
         }
     }
 

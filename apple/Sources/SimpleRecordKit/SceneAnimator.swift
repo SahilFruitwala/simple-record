@@ -33,9 +33,22 @@ public final class SceneAnimator {
     }
 
     /// Show `frame` (in a `w`x`h` frame) from now on, gliding there unless
-    /// `animate` is false. A change of size jumps.
+    /// `animate` is false.
     public func setFrame(_ frame: Frame, width w: Double, height h: Double, animate: Bool = true) {
-        let animate = animate && time != nil && w == size.w && h == size.h
+        let animate = animate && time != nil
+        // A new frame shape: carry every layer over in proportion, so the
+        // layout still glides into place instead of jumping.
+        if animate, w != size.w || h != size.h, size.w > 0, size.h > 0 {
+            let sx = w / size.w, sy = h / size.h
+            for key in order {
+                guard var t = tracks[key] else { continue }
+                let r = t.rect.value
+                let target = t.rect.target
+                t.rect.reset(Rect(x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy))
+                t.rect.target = Rect(x: target.x * sx, y: target.y * sy, w: target.w * sx, h: target.h * sy)
+                tracks[key] = t
+            }
+        }
         size = (w, h)
         background = frame.background
         var seen = Set<String>()

@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreMedia
+import QuartzCore
 import Foundation
 import SimpleRecordKit
 
@@ -11,9 +12,14 @@ public final class ProjectRenderState: @unchecked Sendable {
     public let motion: ProjectMotion
     let cursors: CursorTextures?
     let compositor: Compositor
+    /// A layout change being shown as motion in the editor: the edit before
+    /// it and when (host time) the change was made.
+    let glide: (from: EditProject, start: CFTimeInterval)?
 
-    public init(project: EditProject, log: EventLog?, cursors: CursorTextures?, compositor: Compositor) {
+    public init(project: EditProject, log: EventLog?, cursors: CursorTextures?, compositor: Compositor,
+                glideFrom: EditProject? = nil) {
         self.project = project
+        glide = glideFrom.map { ($0, CACurrentMediaTime()) }
         self.motion = ProjectMotion(project: project, log: log)
         self.cursors = cursors
         self.compositor = compositor
@@ -87,8 +93,13 @@ final class ProjectVideoCompositor: NSObject, AVVideoCompositing, @unchecked Sen
         let fps = Double(project.recording.fps)
         let s = ins.sourceTime(request.compositionTime)
         let shutter = project.look.shutterFraction / fps * ins.speed
+        var blend: (EditProject, Double)?
+        if let g = state.glide {
+            let k = (CACurrentMediaTime() - g.start) / sceneTransition
+            if k < 1 { blend = (g.from, k) }
+        }
         let snap = FrameDescriber.describe(project, motion: state.motion, at: s, shutter: shutter,
-                                           width: Double(size.width), height: Double(size.height))
+                                           width: Double(size.width), height: Double(size.height), blendFrom: blend)
         let filters = FrameFilters.shared
         let screen = request.sourceFrame(byTrackID: ins.screenTrack).map { filters.redact($0, regions: project.blurs(at: s)) }
         var camera = ins.cameraTrack.flatMap { request.sourceFrame(byTrackID: $0) }
@@ -131,7 +142,16 @@ public struct ProjectComposition: @unchecked Sendable {
                             frameRate: Int) async throws -> ProjectComposition {
         let project = box.current.project
         let comp = AVMutableComposition()
-        let screenAsset = AVURLAsset(url: files.screen)
+        // A track only reads while its asset is alive: keep every asset
+        // until the composition is built.
+        var assets: [AVURLAsset] = []
+        func open(_ url: URL) -> AVURLAsset {
+            let a = AVURLAsset(url: url)
+            assets.append(a)
+            return a
+        }
+        defer { withExtendedLifetime(assets) {} }
+        let screenAsset = open(files.screen)
         guard let screenVideo = try await screenAsset.loadTracks(withMediaType: .video).first else {
             throw EngineError("The screen recording is missing")
         }
@@ -147,7 +167,7 @@ public struct ProjectComposition: @unchecked Sendable {
             var src = recorded
             // The cleaned-up microphone, when it's made and wanted.
             if i == rec.micTrack, audio.enhanceMic, FileManager.default.fileExists(atPath: files.enhancedMic.path),
-               let enhanced = try await AVURLAsset(url: files.enhancedMic).loadTracks(withMediaType: .audio).first {
+               let enhanced = try await open(files.enhancedMic).loadTracks(withMediaType: .audio).first {
                 src = enhanced
             }
             sources.append((src, t))
@@ -158,7 +178,7 @@ public struct ProjectComposition: @unchecked Sendable {
         }
         var cameraTrack: AVMutableCompositionTrack?
         if project.recording.hasCamera, FileManager.default.fileExists(atPath: files.camera.path),
-           let cam = try await AVURLAsset(url: files.camera).loadTracks(withMediaType: .video).first,
+           let cam = try await open(files.camera).loadTracks(withMediaType: .video).first,
            let t = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
             cameraTrack = t
             sources.append((cam, t))
@@ -188,7 +208,7 @@ public struct ProjectComposition: @unchecked Sendable {
 
         // Music under the whole edit: looped to fill it, faded out at the end.
         if let music = audio.music, FileManager.default.fileExists(atPath: music.path),
-           let song = try await AVURLAsset(url: URL(fileURLWithPath: music.path)).loadTracks(withMediaType: .audio).first,
+           let song = try await open(URL(fileURLWithPath: music.path)).loadTracks(withMediaType: .audio).first,
            let t = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
             let songRange = try await song.load(.timeRange)
             var cursor = CMTime.zero
