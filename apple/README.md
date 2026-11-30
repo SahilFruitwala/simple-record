@@ -20,29 +20,34 @@ open dist/SimpleRecord.app
 Set `REC_SIGN_IDENTITY` to your Apple Development identity so the Screen Recording grant
 survives rebuilds. `open Package.swift` opens it in Xcode.
 
-## What's in phase 1
+## How it works
 
-- **Main window**: a live preview of exactly what's recorded, drawn by the same Metal
-  compositor as the file, at the display's refresh rate; the scene gallery (miniatures drawn
-  from the real layouts); frame shape; camera bubble (shape, size, roundness, border, shadow,
-  mirror, drag it anywhere and it springs into a corner); background presets and spacing;
-  smart zoom and motion blur settings; camera, mic and system audio toggles; an animated
-  record button, pause and timer.
-- **Recording**: the display at native resolution through ScreenCaptureKit (with system
-  audio and the mic), the camera through AVCaptureSession, composed on the GPU and encoded by
-  the hardware (HEVC, H.264 or ProRes) through AVAssetWriter. Scene changes glide on springs
-  while recording.
-- **Smart zoom**: the screen and camera are also kept on their own with a cursor and click
-  log; afterwards the zooms appear on a timeline (drag to move, right-click to remove, change
-  the level, find again) and **Export Zoomed Video** renders them with the zoom spring and
-  motion blur, faster than real time.
-- **Menu bar extra** and **Settings** (display, resolution, frame rate, codec, bitrate, file
-  type, cursor, folder, microphone).
+Like [Screen Charm](https://screencharm.com), it records raw and edits after: a recording is a
+`.simplerecord` package (screen at native resolution with system audio and the mic, the camera,
+the pointer's positions, clicks and images, and `project.json`). Everything else is applied in
+the editor and stays editable and undoable:
+
+- **Auto-zoom** on every click, found when the recording stops. On the timeline you can move
+  and resize each zoom, set its level, make it follow the pointer, remove it, or find them again.
+- **Pointer** drawn again from the recording: smoothed by a spring, any size, click ripples,
+  fades out when idle, and pressed state.
+- **Motion blur** on everything that moves (zooms, pans, the pointer, layout changes),
+  integrated over the shutter in the compositor's shader.
+- **Style**: nine layouts, five frame shapes, the camera bubble (shape, size, roundness, border,
+  shadow, mirror), background presets, padding, corner radius and shadow.
+- **Cuts and speed**: split at the playhead (⌘B), delete clips, 0.5-16x per clip with the
+  pitch kept.
+- **Export** through the same compositor the editor plays (HEVC, H.264 or ProRes, up to 5K).
+
+The recording window shows the same scene live, with layouts gliding on springs; drag the
+camera bubble and it springs into the nearest corner.
+
+See [PLAN.md](PLAN.md) for the architecture and the next phases.
 
 ## Layout
 
 | Module | What |
 |---|---|
-| `SimpleRecordKit` | Pure Swift: layouts (`Layout.swift`), analytic springs (`Spring.swift`), smart zoom (`SmartZoom.swift`), settings, project files. Unit-tested. |
-| `SimpleRecordEngine` | `ScreenCapture`, `CameraCapture`, `InputTracker`, `Compositor` + `Shaders` (Metal), `SceneAnimator`, `MovieWriter`, `RecordingEngine`, `ZoomExporter`. |
-| `SimpleRecord` | The SwiftUI app. |
+| `SimpleRecordKit` | Pure Swift, unit-tested: layouts, springs, sampled motion tracks, smart zoom, the `Look`, `EditProject` and `FrameDescriber`. |
+| `SimpleRecordEngine` | Capture, raw recording, the Metal compositor, and `ProjectComposition` (AVComposition + a custom video compositor shared by playback and export). |
+| `SimpleRecord` | The SwiftUI app: recording window, editor, settings, menu bar. |
