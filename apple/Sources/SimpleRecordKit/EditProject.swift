@@ -54,6 +54,8 @@ public struct AudioEdit: Codable, Hashable, Sendable {
     /// Use the cleaned-up microphone (`ProjectFiles.enhancedMic`): low cut,
     /// voice isolation and gentle compression.
     public var enhanceMic = false
+    /// Music under the edit.
+    public var music: MusicTrack?
 
     public init() {}
 }
@@ -72,6 +74,11 @@ public struct EditProject: Codable, Hashable, Sendable {
     /// In order, not overlapping.
     public var clips: [Clip]
     public var audio = AudioEdit()
+    /// Layout switches made while recording, in time order.
+    public var sceneChanges: [SceneChange] = []
+    public var blurRegions: [BlurRegion] = []
+    public var captions: [Caption] = []
+    public var captionStyle = CaptionStyle()
 
     public init(name: String, recording: RecordingInfo, look: Look, zooms: [ZoomSegment] = []) {
         self.name = name
@@ -81,7 +88,7 @@ public struct EditProject: Codable, Hashable, Sendable {
         self.clips = [Clip(start: 0, end: recording.duration)]
     }
 
-    enum CodingKeys: String, CodingKey { case version, name, recording, look, zooms, clips, audio }
+    enum CodingKeys: String, CodingKey { case version, name, recording, look, zooms, clips, audio, sceneChanges, blurRegions, captions, captionStyle }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -92,6 +99,10 @@ public struct EditProject: Codable, Hashable, Sendable {
         zooms = c.decode(.zooms, or: [])
         clips = c.decode(.clips, or: [Clip(start: 0, end: recording.duration)])
         audio = c.decode(.audio, or: AudioEdit())
+        sceneChanges = c.decode(.sceneChanges, or: [])
+        blurRegions = c.decode(.blurRegions, or: [])
+        captions = c.decode(.captions, or: [])
+        captionStyle = c.decode(.captionStyle, or: CaptionStyle())
         if clips.isEmpty { clips = [Clip(start: 0, end: recording.duration)] }
     }
 

@@ -151,8 +151,11 @@ public final class Compositor: @unchecked Sendable {
             content = 1
             fill = color(c)
         case .image, .text:
-            guard source != nil else { return nil }
+            guard let source else { return nil }
             content = 3
+            // Pictures and text keep their shape inside the box.
+            rOpen = p.drawnRect(rOpen, sourceAspect: source.aspect)
+            rClose = p.drawnRect(rClose, sourceAspect: source.aspect)
         }
 
         let taps = Self.taps(rOpen, rClose, uvOpen, uvClose, opacity: abs(layer.opacityOpen - layer.opacityClose),
@@ -186,6 +189,7 @@ public final class Compositor: @unchecked Sendable {
                 u.keyColor = SIMD4<Float>(color(e.keyColor).x, color(e.keyColor).y, color(e.keyColor).z, 1)
                 u.keyParams = SIMD4<Float>(Float(e.similarity), Float(e.smoothness), Float(e.spill), 0)
             }
+            if e.removeBackground { u.keyParams.w = 1 }
             if e.correctsColor {
                 u.colorAdjust = SIMD4<Float>(Float(e.brightness), Float(e.contrast), Float(e.saturation), 1)
             }

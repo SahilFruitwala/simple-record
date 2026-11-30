@@ -3,7 +3,7 @@ import Foundation
 import SimpleRecordKit
 
 /// Cleans up a recording's microphone offline, through Apple's audio units:
-/// a low cut (rumble, desk knocks), voice isolation (hiss, keyboard, room
+/// a noise gate (quiet between phrases), a low cut (rumble, desk knocks), voice isolation (hiss, keyboard, room
 /// noise; the same unit as Control Center's Voice Isolation, where macOS
 /// offers it), and a gentle compressor so the voice sits evenly. Writes an
 /// AAC file the editor uses instead of the raw mic.
@@ -40,7 +40,7 @@ public enum MicEnhancer {
         ])
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? EngineError("Can't read the microphone") }
-        let source = PCMQueue(output: output)
+        let source = PCMQueue(output: output, gate: NoiseGate(sampleRate: rate))
 
         // The chain, rendered offline as fast as the CPU allows.
         let engine = AVAudioEngine()
@@ -103,8 +103,9 @@ private final class PCMQueue: @unchecked Sendable {
     private var pending: [Float] = []
     private var offset = 0
     private var done = false
+    private var gate: NoiseGate
 
-    init(output: AVAssetReaderTrackOutput) { self.output = output }
+    init(output: AVAssetReaderTrackOutput, gate: NoiseGate) { self.output = output; self.gate = gate }
 
     func fill(_ list: UnsafeMutableAudioBufferListPointer, frames: Int) {
         guard let dst = list[0].mData?.assumingMemoryBound(to: Float.self) else { return }
@@ -133,6 +134,7 @@ private final class PCMQueue: @unchecked Sendable {
             let n = Int(b.mDataByteSize) / MemoryLayout<Float>.size
             samples = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: n))
         }
+        gate.process(&samples)
         pending = samples
         offset = 0
         return true

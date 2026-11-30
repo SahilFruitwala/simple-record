@@ -31,6 +31,18 @@ struct RecordingSettings: View {
                 }
             }
             .task { await model.refreshWindows() }
+            if model.settings.windowID == nil {
+                LabeledContent("Area") {
+                    HStack {
+                        Text(model.settings.region?.label ?? "Whole display").foregroundStyle(.secondary)
+                        Button("Choose…") { model.chooseRegion() }
+                        if model.settings.region != nil {
+                            Button("Reset") { model.settings.region = nil }
+                        }
+                    }
+                }
+                .disabled(model.status.recording)
+            }
             if model.displays.count > 1 && model.settings.windowID == nil {
                 Picker("Display", selection: $model.settings.displayID) {
                     Text("Main display").tag(UInt32?.none)

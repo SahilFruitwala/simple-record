@@ -200,7 +200,8 @@ fragment float4 layer_fragment(VOut in [[stage_in]],
             // One output pixel in source coordinates.
             float2 duv = uv.zw / r.zw;
             c = sample_area(tex, s, st, duv, taps > 2 ? 1 : u.footprint);
-            c.a = 1.0;
+            // keyParams.w: the camera was cut out and carries its own alpha.
+            if (u.keyParams.w < 0.5) c.a = 1.0;
             c = apply_effects(c, u);
         }
         if (u.border > 0.0) {

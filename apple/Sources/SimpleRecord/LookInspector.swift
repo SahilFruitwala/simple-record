@@ -23,6 +23,7 @@ struct LookInspector: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
             InspectorSection("Style") { StyleControls(background: $look.background, scene: look.scene) }
+            InspectorSection("Layers") { OverlayControls(overlays: $look.overlays) }
             InspectorSection("Pointer") { CursorControls(cursor: $look.cursor) }
             InspectorSection("Motion") {
                 LabeledSlider(title: "Motion blur", value: $look.shutterAngle, range: 0...360, format: .degrees)
@@ -65,7 +66,7 @@ struct SceneGallery: View {
     @Namespace private var selection
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 8)], spacing: 8) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
             ForEach(SceneTemplate.allCases) { scene in
                 let selected = look.scene == scene
                 Button {
@@ -75,11 +76,15 @@ struct SceneGallery: View {
                         SceneMiniature(scene: scene, look: look).frame(height: 44)
                         Text(scene.label)
                             .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 26, alignment: .top)
                     }
                     .padding(6)
                     .background {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.035))
                         if selected {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(Color.accentColor.opacity(0.18))
@@ -129,6 +134,7 @@ struct SceneMiniature: View {
     private func miniFrame(_ size: CGSize) -> Frame {
         var l = look
         l.scene = scene
+        l.overlays = []
         return l.frame(w: size.width, h: size.height, screenAspect: 16.0 / 10.0, camAspect: 16.0 / 9.0, hasCamera: true)
     }
 
@@ -182,6 +188,7 @@ struct CameraControls: View {
                         .help(shape.label)
                     }
                 }
+                PlacementPicker(place: $pip.place)
                 LabeledSlider(title: "Size", value: $pip.size, range: 0.1...0.5, format: .percent)
                 if pip.shape.usesRoundness {
                     LabeledSlider(title: "Roundness", value: $pip.roundness, range: 0...1, format: .percent)
@@ -202,6 +209,12 @@ struct CameraEffectsControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: $effects.removeBackground) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Remove background")
+                    Text("Cuts you out of your room, no green screen").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Toggle("Green screen", isOn: $effects.chromaKey)
             if effects.chromaKey {
                 HStack {
@@ -356,7 +369,7 @@ struct CursorControls: View {
 }
 
 struct LabeledSlider: View {
-    enum Format { case percent, signedPercent, pixels, degrees, times }
+    enum Format { case percent, signedPercent, pixels, degrees, times, seconds }
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -382,6 +395,7 @@ struct LabeledSlider: View {
         case .pixels: "\(Int(value.rounded())) px"
         case .degrees: "\(Int(value.rounded()))°"
         case .times: String(format: "%.2g×", value)
+        case .seconds: String(format: "%.1f s", value)
         }
     }
 }
@@ -389,5 +403,40 @@ struct LabeledSlider: View {
 extension Color {
     init(_ c: RGB) {
         self.init(.sRGB, red: Double(c.r) / 255, green: Double(c.g) / 255, blue: Double(c.b) / 255)
+    }
+}
+
+/// Where the camera bubble sits: a corner, or pinned centred to the top or
+/// bottom edge. Dragging it in the preview does the same.
+struct PlacementPicker: View {
+    @Binding var place: Place
+
+    private let options: [(Place, String, String)] = [
+        (.corner(.topLeft), "arrow.up.left", "Top left"),
+        (.edge(.top), "arrow.up.to.line", "Pinned to the top edge"),
+        (.corner(.topRight), "arrow.up.right", "Top right"),
+        (.corner(.bottomLeft), "arrow.down.left", "Bottom left"),
+        (.edge(.bottom), "arrow.down.to.line", "Pinned to the bottom edge"),
+        (.corner(.bottomRight), "arrow.down.right", "Bottom right"),
+    ]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(options.indices, id: \.self) { i in
+                let (p, symbol, label) = options[i]
+                let on = place == p
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { place = p }
+                } label: {
+                    Image(systemName: symbol)
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .background(on ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.05),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(label)
+            }
+        }
     }
 }

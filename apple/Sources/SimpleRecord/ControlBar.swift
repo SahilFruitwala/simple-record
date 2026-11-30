@@ -124,20 +124,52 @@ struct Timecode: View {
     }
 }
 
-/// Toggles for the camera, microphone and system audio.
+/// Toggles for the camera, microphone and system audio, each labelled, with
+/// a live level under the audio ones so you can see the input is arriving.
 struct SourceChips: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         @Bindable var model = model
         HStack(spacing: 6) {
-            Chip(isOn: $model.settings.camera, symbol: "video.fill", offSymbol: "video.slash.fill", label: "Camera")
-            Chip(isOn: $model.settings.microphone, symbol: "mic.fill", offSymbol: "mic.slash.fill", label: "Microphone")
-                .overlay(alignment: .bottom) { LevelMeter(level: model.settings.microphone ? model.status.micLevel : 0) }
-            Chip(isOn: $model.settings.systemAudio, symbol: "speaker.wave.2.fill", offSymbol: "speaker.slash.fill", label: "System Audio")
-                .overlay(alignment: .bottom) { LevelMeter(level: model.settings.systemAudio ? model.status.systemLevel : 0) }
+            Chip(isOn: $model.settings.camera, symbol: "video.fill", offSymbol: "video.slash.fill",
+                 title: "Camera", help: "Camera")
+                .disabled(model.status.recording)
+            Chip(isOn: $model.settings.microphone, symbol: "mic.fill", offSymbol: "mic.slash.fill",
+                 title: "Mic", help: "Microphone", level: model.status.micLevel)
+                .disabled(model.status.recording)
+            if model.settings.microphone {
+                ListenButton(on: $model.listening)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+            Chip(isOn: $model.settings.systemAudio, symbol: "speaker.wave.2.fill", offSymbol: "speaker.slash.fill",
+                 title: "System", help: "System Audio", level: model.status.systemLevel)
+                .disabled(model.status.recording)
         }
-        .disabled(model.status.recording)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: model.settings.microphone)
+    }
+}
+
+/// Hear yourself: plays the microphone back while it's on. Stays usable
+/// while recording, unlike the source toggles.
+struct ListenButton: View {
+    @Binding var on: Bool
+
+    var body: some View {
+        Button { on.toggle() } label: {
+            Image(systemName: "headphones")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(on ? Color.primary : Color.secondary)
+                .frame(width: 30, height: 30)
+                .background(on ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(on ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.06)))
+        }
+        .buttonStyle(.plain)
+        .help(on ? "Stop listening to your microphone" : "Listen to your microphone (use headphones)")
+        .accessibilityLabel("Listen to microphone")
+        .accessibilityValue(on ? "On" : "Off")
     }
 }
 
@@ -145,30 +177,52 @@ struct Chip: View {
     @Binding var on: Bool
     let onSymbol: String
     let offSymbol: String
-    let label: String
+    let title: String
+    let helpText: String
+    /// Set for audio sources: draws a meter along the bottom while on.
+    var level: Float?
+    @State private var hover = false
 
-    init(isOn: Binding<Bool>, symbol: String, offSymbol: String, label: String) {
+    init(isOn: Binding<Bool>, symbol: String, offSymbol: String, title: String, help: String, level: Float? = nil) {
         _on = isOn
         self.onSymbol = symbol
         self.offSymbol = offSymbol
-        self.label = label
+        self.title = title
+        self.helpText = help
+        self.level = level
     }
 
     var body: some View {
         Button {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { on.toggle() }
         } label: {
-            Image(systemName: on ? onSymbol : offSymbol)
-                .contentTransition(.symbolEffect(.replace))
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(on ? Color.primary : Color.secondary)
-                .frame(width: 32, height: 28)
-                .background(on ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.05),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            HStack(spacing: 6) {
+                Image(systemName: on ? onSymbol : offSymbol)
+                    .contentTransition(.symbolEffect(.replace))
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 16)
+                Text(title).font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(on ? Color.primary : Color.secondary)
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(on ? Color.accentColor.opacity(0.24) : Color.white.opacity(hover ? 0.09 : 0.05))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(on ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.06))
+            }
+            .overlay(alignment: .bottom) {
+                if let level, on { LevelMeter(level: level) }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help(label)
-        .accessibilityLabel(label)
+        .onHover { hover = $0 }
+        .help("\(helpText): \(on ? "on" : "off")")
+        .accessibilityLabel(helpText)
         .accessibilityValue(on ? "On" : "Off")
     }
 }
@@ -186,22 +240,26 @@ struct OutputBadge: View {
     }
 }
 
-/// A thin level bar under a source chip: green, then yellow, red near 0 dBFS.
+/// A level bar along the bottom of a source chip, on a faint track so it is
+/// visible even when silent: green, then yellow, red near 0 dBFS.
 struct LevelMeter: View {
     let level: Float
 
     var body: some View {
         GeometryReader { geo in
-            Capsule()
-                .fill(LinearGradient(colors: [.green, .green, .yellow, .red], startPoint: .leading, endPoint: .trailing))
-                .mask(alignment: .leading) {
-                    Capsule().frame(width: geo.size.width * CGFloat(level))
-                }
-                .animation(.spring(response: 0.15, dampingFraction: 1), value: level)
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.10))
+                Capsule()
+                    .fill(LinearGradient(colors: [.green, .green, .yellow, .red], startPoint: .leading, endPoint: .trailing))
+                    .mask(alignment: .leading) {
+                        Capsule().frame(width: geo.size.width * CGFloat(min(max(level, 0), 1)))
+                    }
+                    .animation(.spring(response: 0.15, dampingFraction: 1), value: level)
+            }
         }
-        .frame(height: 3)
-        .padding(.horizontal, 5)
-        .padding(.bottom, 2)
+        .frame(height: 2.5)
+        .padding(.horizontal, 9)
+        .padding(.bottom, 3)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

@@ -1,0 +1,156 @@
+import XCTest
+@testable import SimpleRecordKit
+
+final class SceneChangeTests: XCTestCase {
+    private func project() -> EditProject {
+        let info = RecordingInfo(fps: 60, duration: 10, screenWidth: 1920, screenHeight: 1080,
+                                 cameraWidth: 1280, cameraHeight: 720)
+        var look = Look()
+        look.scene = .screenCam
+        var p = EditProject(name: "t", recording: info, look: look)
+        p.sceneChanges = [SceneChange(time: 4, scene: .cam, pip: look.pip)]
+        return p
+    }
+
+    func testLookFollowsSwitches() {
+        let p = project()
+        XCTAssertEqual(p.look(at: 3.9).scene, .screenCam)
+        XCTAssertEqual(p.look(at: 4).scene, .cam)
+        XCTAssertEqual(p.look(at: 9).scene, .cam)
+    }
+
+    func testSwitchGlidesThenSettles() {
+        let p = project()
+        let before = p.frame(at: 3.9, width: 1920, height: 1080)
+        let mid = p.frame(at: 4 + sceneTransition / 2, width: 1920, height: 1080)
+        let after = p.frame(at: 4 + sceneTransition, width: 1920, height: 1080)
+        let target = p.look(at: 5).frame(w: 1920, h: 1080, screenAspect: 16.0 / 9, camAspect: 16.0 / 9, hasCamera: true)
+        XCTAssertEqual(after, target)
+        XCTAssertNotEqual(mid, before)
+        XCTAssertNotEqual(mid, after)
+    }
+
+    func testOldProjectsDecodeWithoutSwitches() throws {
+        var p = project()
+        p.sceneChanges = []
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]
+        json.removeValue(forKey: "sceneChanges")
+        let back = try JSONDecoder().decode(EditProject.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(back.sceneChanges, [])
+    }
+}
+
+final class CaptureRegionTests: XCTestCase {
+    func testClampsInsideDisplay() {
+        let r = CaptureRegion(x: -20, y: 100, width: 300, height: 5000).clamped(toWidth: 1512, height: 982)
+        XCTAssertEqual(r, CaptureRegion(x: 0, y: 100, width: 280, height: 882))
+    }
+
+    func testRejectsTinyRegions() {
+        XCTAssertNil(CaptureRegion(x: 10, y: 10, width: 20, height: 400).clamped(toWidth: 1512, height: 982))
+    }
+}
+
+final class OverlayTests: XCTestCase {
+    func testOverlaysDrawOnTopInOrder() {
+        var look = Look()
+        look.scene = .screen
+        var hidden = OverlayLayer.newColor()
+        hidden.hidden = true
+        look.overlays = [.newText(), hidden, .newImage("/tmp/logo.png")]
+        let f = look.frame(w: 1920, h: 1080, screenAspect: 16.0 / 9, camAspect: 16.0 / 9, hasCamera: false)
+        XCTAssertEqual(f.layers.first?.content, .screen)
+        XCTAssertEqual(f.layers.count, 3)
+        XCTAssertEqual(f.layers.last?.content, .image(path: "/tmp/logo.png"))
+        XCTAssertEqual(f.layers[1].rect.y, 0.82 * 1080, accuracy: 0.001)
+    }
+
+    func testNormalizedKeepsLayerReachable() {
+        var l = OverlayLayer.newText()
+        l.x = 5; l.width = 9; l.opacity = -1
+        let n = l.normalized
+        XCTAssertEqual(n.width, 1)
+        XCTAssertLessThanOrEqual(n.x, 0.98)
+        XCTAssertEqual(n.opacity, 0)
+    }
+}
+
+final class CameraCropTests: XCTestCase {
+    func testCameraCropIgnoresPointerFocus() {
+        let cam = Placed(key: "camera", content: .camera, rect: Rect(x: 0, y: 0, w: 200, h: 200), fit: .cover)
+        let a = cam.visibleSource(cam.rect, sourceAspect: 16.0 / 9, focus: Point(0.05, 0.5))
+        let b = cam.visibleSource(cam.rect, sourceAspect: 16.0 / 9, focus: Point(0.95, 0.5))
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(a.x + a.w / 2, 0.5, accuracy: 1e-9)
+    }
+}
+
+final class EdgePinTests: XCTestCase {
+    func testPinnedToEdgesIsCentredAndFlush() {
+        var pip = PipSpec()
+        pip.place = .edge(.top)
+        let top = pip.rect(w: 1920, h: 1080, camAspect: 16.0 / 9)
+        XCTAssertEqual(top.y, 0)
+        XCTAssertEqual(top.midX, 960, accuracy: 1)
+        pip.place = .edge(.bottom)
+        let bottom = pip.rect(w: 1920, h: 1080, camAspect: 16.0 / 9)
+        XCTAssertEqual(bottom.y + bottom.h, 1080, accuracy: 0.5)
+    }
+
+    func testSnapsToEdgeOnlyOnLandscape() {
+        var pip = PipSpec()
+        pip.place = .at(x: 0.5, y: 0.9)
+        XCTAssertEqual(pip.snapEdge(w: 1920, h: 1080, camAspect: 16.0 / 9, radius: 0.08), .bottom)
+        XCTAssertNil(pip.snapEdge(w: 1080, h: 1920, camAspect: 16.0 / 9, radius: 0.08))
+    }
+}
+
+final class NoiseGateTests: XCTestCase {
+    func testQuietsSilenceButPassesVoice() {
+        var gate = NoiseGate(sampleRate: 48000)
+        var hiss = (0..<48000).map { i in Float(i % 2 == 0 ? 0.001 : -0.001) }
+        gate.process(&hiss)
+        XCTAssertLessThan(abs(hiss.last!), 0.0002, "room tone pulled down about 24 dB")
+        var voice = (0..<4800).map { i in Float(sin(Double(i) * 0.05) * 0.3) }
+        gate.process(&voice)
+        let peak = voice.suffix(2400).map(abs).max()!
+        XCTAssertGreaterThan(peak, 0.28, "speech passes at full level")
+    }
+}
+
+final class ExtrasTests: XCTestCase {
+    func testCaptionLinesBreakAtPausesAndSentences() {
+        let words = [TimedWord("Hello", start: 0, end: 0.3), TimedWord("there.", start: 0.35, end: 0.7),
+                     TimedWord("This", start: 0.8, end: 1.0), TimedWord("is", start: 1.05, end: 1.2),
+                     TimedWord("after", start: 3.0, end: 3.3), TimedWord("a", start: 3.35, end: 3.4),
+                     TimedWord("pause", start: 3.45, end: 3.8)]
+        let lines = Caption.lines(from: words)
+        XCTAssertEqual(lines.map(\.text), ["Hello there.", "This is", "after a pause"])
+        XCTAssertLessThanOrEqual(lines[0].end, lines[1].start)
+    }
+
+    func testCaptionAppearsInFrameOnlyWhileShown() {
+        let info = RecordingInfo(fps: 60, duration: 10, screenWidth: 1920, screenHeight: 1080)
+        var p = EditProject(name: "t", recording: info, look: Look())
+        p.captions = [Caption(start: 1, end: 2, text: "Hi")]
+        XCTAssertEqual(p.caption(at: 1.5)?.text, "Hi")
+        XCTAssertNil(p.caption(at: 2.5))
+        p.captionStyle.show = false
+        XCTAssertNil(p.caption(at: 1.5))
+    }
+
+    func testBlurRegionStaysOnScreen() {
+        var b = BlurRegion(start: 2, end: 1, x: 0.9, y: -1, width: 0.3, height: 0.2)
+        b = b.normalized
+        XCTAssertEqual(b.x + b.width, 1, accuracy: 1e-9)
+        XCTAssertEqual(b.y, 0)
+        XCTAssertGreaterThan(b.end, b.start)
+    }
+
+    func testOldCameraEffectsDecode() throws {
+        let json = #"{"chromaKey":true,"keyColor":{"r":0,"g":0,"b":255}}"#.data(using: .utf8)!
+        let e = try JSONDecoder().decode(CameraEffects.self, from: json)
+        XCTAssertTrue(e.chromaKey)
+        XCTAssertFalse(e.removeBackground)
+    }
+}

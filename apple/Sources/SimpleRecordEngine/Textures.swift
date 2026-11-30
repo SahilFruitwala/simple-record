@@ -85,6 +85,7 @@ public final class FrameTextures: TextureProvider {
         case .screen: screen
         case .camera: camera
         case .cursor(let i): cursors?.texture(i).map { SourceTexture($0, premultiplied: true) }
+        case .image, .text: OverlayTextures.shared.texture(for: content)
         default: nil
         }
     }

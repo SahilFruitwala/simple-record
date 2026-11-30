@@ -30,15 +30,17 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         public var displayID: CGDirectDisplayID?
         /// Record this window instead of the display.
         public var windowID: CGWindowID?
+        /// Record this part of the display, in points from its top left.
+        public var region: CGRect?
         public var fps: Int
         public var showCursor: Bool
         public var systemAudio: Bool
         public var microphone: Bool
         public var microphoneID: String?
 
-        public init(displayID: CGDirectDisplayID?, windowID: CGWindowID? = nil, fps: Int, showCursor: Bool,
-                    systemAudio: Bool, microphone: Bool, microphoneID: String?) {
-            self.displayID = displayID; self.windowID = windowID; self.fps = fps; self.showCursor = showCursor
+        public init(displayID: CGDirectDisplayID?, windowID: CGWindowID? = nil, region: CGRect? = nil, fps: Int,
+                    showCursor: Bool, systemAudio: Bool, microphone: Bool, microphoneID: String?) {
+            self.displayID = displayID; self.windowID = windowID; self.region = region; self.fps = fps; self.showCursor = showCursor
             self.systemAudio = systemAudio; self.microphone = microphone; self.microphoneID = microphoneID
         }
     }
@@ -106,6 +108,15 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
             captureArea = CGDisplayBounds(scDisplay.displayID)
         }
         let c = SCStreamConfiguration()
+        if config.windowID == nil, let r = config.region?.intersection(CGRect(origin: .zero, size: captureArea.size)),
+           r.width >= 16, r.height >= 16 {
+            // Scale from the display's pixels per point, so a region stays sharp on Retina.
+            let scale = Double(w) / max(captureArea.width, 1)
+            c.sourceRect = r
+            w = Int((r.width * scale).rounded()) & ~1
+            h = Int((r.height * scale).rounded()) & ~1
+            captureArea = r.offsetBy(dx: captureArea.minX, dy: captureArea.minY)
+        }
         c.width = w
         c.height = h
         c.pixelFormat = kCVPixelFormatType_32BGRA

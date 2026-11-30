@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import AppKit
 import Observation
 import SimpleRecordEngine
 import SimpleRecordKit
@@ -35,6 +36,9 @@ final class EditorModel {
     private var compositionStructure: Structure?
     /// Progress of making the cleaned-up microphone.
     var enhancing: Double?
+    /// Captions being made (0-1).
+    var transcribing: Double?
+    var selectedBlur: BlurRegion.ID?
 
     init(files: ProjectFiles) throws {
         self.files = files
@@ -210,6 +214,92 @@ final class EditorModel {
                 self.error = "Couldn't enhance the microphone: \(error.localizedDescription)"
             }
             enhancing = nil
+        }
+    }
+
+    // MARK: Music
+
+    func chooseMusic() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.canChooseDirectories = false
+        panel.message = "Choose music to play under the recording"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        edit("Add Music") { p in
+            var m = MusicTrack(path: url.path)
+            if let old = p.audio.music { m.volume = old.volume; m.loop = old.loop; m.fadeOut = old.fadeOut }
+            p.audio.music = m
+        }
+    }
+
+    // MARK: Blur regions
+
+    /// A blur for three seconds from the playhead, selected for editing.
+    func addBlur() {
+        let s = project.sourceTime(at: time)
+        let b = BlurRegion(start: s, end: min(project.recording.duration, s + 3))
+        edit("Add Blur") { $0.blurRegions.append(b.normalized) }
+        selectedBlur = b.id
+    }
+
+    func blurBinding(_ id: BlurRegion.ID) -> Binding<BlurRegion>? {
+        guard project.blurRegions.contains(where: { $0.id == id }) else { return nil }
+        return Binding(get: { self.project.blurRegions.first { $0.id == id } ?? BlurRegion(start: 0, end: 1) },
+                       set: { v in self.edit("Change Blur") { p in
+                           if let i = p.blurRegions.firstIndex(where: { $0.id == id }) { p.blurRegions[i] = v.normalized }
+                       } })
+    }
+
+    func removeBlur(_ id: BlurRegion.ID) {
+        edit("Delete Blur") { $0.blurRegions.removeAll { $0.id == id } }
+        if selectedBlur == id { selectedBlur = nil }
+    }
+
+    /// Recording time at the playhead, for "start/end here".
+    var sourceTimeAtPlayhead: Double { project.sourceTime(at: time) }
+
+    // MARK: Captions
+
+    /// Recognises speech in the microphone, on this Mac, and makes captions.
+    func makeCaptions() {
+        guard let track = project.recording.micTrack else { error = "This recording has no microphone"; return }
+        transcribing = 0
+        let files = files
+        Task {
+            do {
+                let lines = try await Transcriber.captions(files: files, micTrack: track) { p in
+                    Task { @MainActor in self.transcribing = p }
+                }
+                if lines.isEmpty { self.error = "No speech found in the microphone" }
+                edit("Make Captions") { $0.captions = lines; $0.captionStyle.show = true }
+            } catch {
+                self.error = "Couldn't make captions: \(error.localizedDescription)"
+            }
+            transcribing = nil
+        }
+    }
+
+    /// Captions as an .srt file next to the exports.
+    func exportSRT() {
+        let url = files.exportURL(ext: "srt")
+        func stamp(_ s: Double) -> String {
+            let ms = Int((s * 1000).rounded())
+            return String(format: "%02d:%02d:%02d,%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+        }
+        var out = ""
+        var n = 0
+        for c in project.captions {
+            // Only lines whose time survived the cuts, in output time.
+            guard let a = project.outputTime(at: c.start) else { continue }
+            let b = project.outputTime(at: c.end) ?? a + (c.end - c.start)
+            n += 1
+            out += "\(n)\n\(stamp(a)) --> \(stamp(max(b, a + 0.3)))\n\(c.text)\n\n"
+        }
+        do {
+            try out.write(to: url, atomically: true, encoding: .utf8)
+            exported = url
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 

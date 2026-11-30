@@ -188,8 +188,8 @@ public enum FrameDescriber {
                                 width: Double, height: Double) -> RenderSnapshot {
         let look = project.look
         let rec = project.recording
-        let frame = look.frame(w: width, h: height, screenAspect: rec.screenAspect, camAspect: rec.cameraAspect,
-                               hasCamera: rec.hasCamera)
+        let frame = project.frame(at: s, width: width, height: height)
+            .adding(caption: project.caption(at: s), style: project.captionStyle, w: width, h: height)
         let s0 = max(0, s - shutter)
         let zc = motion.zoom.value(at: s), zo = motion.zoom.value(at: s0)
         var snap = RenderSnapshot(width: width, height: height, background: frame.background,

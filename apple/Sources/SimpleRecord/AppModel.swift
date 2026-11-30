@@ -30,6 +30,27 @@ final class AppModel {
     }
 
     var status = LiveStatus()
+    /// Hear the microphone while recording. Not saved: it starts off, so
+    /// the app never opens into speaker feedback.
+    var listening = false {
+        didSet {
+            guard listening != oldValue else { return }
+            if listening {
+                do {
+                    try monitor.start()
+                    if !MicMonitor.outputIsHeadphones {
+                        error = "Listening through speakers can echo. Headphones are best."
+                    }
+                } catch {
+                    self.error = "Can't listen to the microphone: \(error.localizedDescription)"
+                    listening = false
+                }
+            } else {
+                monitor.stop()
+            }
+        }
+    }
+    @ObservationIgnored private let monitor = MicMonitor()
     var displays: [DisplayInfo] = []
     var windows: [WindowInfo] = []
     var showWelcome = false
@@ -72,7 +93,7 @@ final class AppModel {
     }
 
     private func sourcesChanged(from o: RecorderSettings) -> Bool {
-        settings.displayID != o.displayID || settings.windowID != o.windowID || settings.fps != o.fps || settings.systemAudio != o.systemAudio
+        settings.displayID != o.displayID || settings.windowID != o.windowID || settings.region != o.region || settings.fps != o.fps || settings.systemAudio != o.systemAudio
             || settings.microphone != o.microphone || settings.microphoneID != o.microphoneID
     }
 
@@ -98,6 +119,16 @@ final class AppModel {
         Log.app.info("Launched; screen recording allowed: \(self.screenAccess)")
         guard screenAccess else { return }
         await restartSources()
+    }
+
+    /// Drag out the part of the display to record.
+    func chooseRegion() {
+        guard !status.recording else { return }
+        RegionPicker.pick(on: settings.displayID, initial: settings.region) { [weak self] region in
+            guard let self, let region else { return }
+            self.settings.windowID = nil
+            self.settings.region = region
+        }
     }
 
     func refreshWindows() async {
@@ -166,6 +197,8 @@ final class AppModel {
         let (w, h) = (Double(max(status.previewWidth, 1)), Double(max(status.previewHeight, 1)))
         if let c = settings.look.pip.snapCorner(w: w, h: h, camAspect: 16.0 / 9.0, radius: 0.12) {
             settings.look.pip.place = .corner(c)
+        } else if let e = settings.look.pip.snapEdge(w: w, h: h, camAspect: 16.0 / 9.0, radius: 0.08) {
+            settings.look.pip.place = .edge(e)
         } else {
             session.show(settings)
         }

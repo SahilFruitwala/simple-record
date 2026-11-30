@@ -31,6 +31,8 @@ struct EditorView: View {
                     LookInspector(look: model.binding(\.look, "Change Look"), hasCamera: model.project.recording.hasCamera,
                                   cameraID: .constant(nil))
                     AudioPanel(model: model)
+                    CaptionsPanel(model: model)
+                    BlurPanel(model: model)
                     ExportPanel(model: model, settings: app.settings)
                 }
                 .padding(18)
@@ -426,7 +428,7 @@ struct AudioPanel: View {
 
     var body: some View {
         let rec = model.project.recording
-        if rec.micTrack != nil || rec.systemAudioTrack != nil {
+        do {
             InspectorSection("Sound") {
                 VStack(alignment: .leading, spacing: 12) {
                     if rec.micTrack != nil {
@@ -438,8 +440,8 @@ struct AudioPanel: View {
                             Toggle(isOn: Binding(get: { model.project.audio.enhanceMic }, set: { model.setEnhanceMic($0) })) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Enhance microphone")
-                                    Text(MicEnhancer.hasVoiceIsolation ? "Removes hiss, keyboard and room noise"
-                                                                       : "Low cut and gentle compression")
+                                    Text(MicEnhancer.hasVoiceIsolation ? "Removes hiss, keyboard and room noise, and quiets the gaps between phrases"
+                                                                       : "Low cut, noise gate and gentle compression")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -449,6 +451,7 @@ struct AudioPanel: View {
                         LabeledSlider(title: "System audio", value: model.binding(\.audio.systemVolume, "System Volume"),
                                       range: 0...2, format: .percent)
                     }
+                    MusicControls(model: model)
                 }
                 .controlSize(.small)
             }

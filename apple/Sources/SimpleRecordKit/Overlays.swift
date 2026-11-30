@@ -1,0 +1,102 @@
+import Foundation
+
+/// A layer of your own drawn over the scene: a picture (logo, watermark),
+/// a line of text (title, name, handle) or a block of colour. Placed in
+/// fractions of the frame so it stays put whatever the frame size.
+public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
+    public enum Kind: Codable, Hashable, Sendable {
+        case image(path: String)
+        case text(String, color: RGB)
+        case color(RGB)
+    }
+
+    public var id = UUID()
+    public var kind: Kind
+    /// Top left and size, 0-1 of the frame.
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public var opacity = 1.0
+    /// 0-1 of the shorter side, like the camera bubble.
+    public var roundness = 0.0
+    public var shadow = 0.0
+    public var hidden = false
+
+    public init(kind: Kind, x: Double, y: Double, width: Double, height: Double) {
+        self.kind = kind; self.x = x; self.y = y; self.width = width; self.height = height
+    }
+
+    public var label: String {
+        switch kind {
+        case .image(let path): URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        case .text(let s, _): s.isEmpty ? "Text" : s
+        case .color: "Colour"
+        }
+    }
+
+    public var symbol: String {
+        switch kind {
+        case .image: "photo"
+        case .text: "textformat"
+        case .color: "square.fill"
+        }
+    }
+
+    /// New layers start somewhere sensible.
+    public static func newText() -> OverlayLayer {
+        OverlayLayer(kind: .text("Your title", color: RGB(255, 255, 255)), x: 0.05, y: 0.82, width: 0.5, height: 0.1)
+    }
+
+    public static func newImage(_ path: String) -> OverlayLayer {
+        OverlayLayer(kind: .image(path: path), x: 0.82, y: 0.05, width: 0.13, height: 0.13)
+    }
+
+    public static func newColor() -> OverlayLayer {
+        var l = OverlayLayer(kind: .color(RGB(20, 20, 24)), x: 0, y: 0.88, width: 1, height: 0.12)
+        l.opacity = 0.8
+        return l
+    }
+
+    var content: Content {
+        switch kind {
+        case .image(let path): .image(path: path)
+        case .text(let s, let c): .text(s, color: c)
+        case .color(let c): .color(c)
+        }
+    }
+
+    /// Placed in a `w`x`h` frame.
+    public func placed(w: Double, h: Double) -> Placed {
+        let r = Rect(x: x * w, y: y * h, w: max(1, width * w), h: max(1, height * h))
+        var style = Style()
+        style.shape = roundness > 0 ? .rounded : .rect
+        style.roundness = roundness
+        style.shadow = shadow
+        return Placed(key: "overlay-\(id.uuidString)", content: content, rect: r,
+                      fit: { if case .color = kind { return .cover }; return .contain }(), style: style,
+                      opacity: opacity)
+    }
+
+    /// Inside the frame and visible.
+    public var normalized: OverlayLayer {
+        var l = self
+        l.width = l.width.clamped(0.02, 1)
+        l.height = l.height.clamped(0.02, 1)
+        l.x = l.x.clamped(-l.width + 0.02, 0.98)
+        l.y = l.y.clamped(-l.height + 0.02, 0.98)
+        l.opacity = l.opacity.clamped(0, 1)
+        l.roundness = l.roundness.clamped(0, 1)
+        l.shadow = l.shadow.clamped(0, 1)
+        return l
+    }
+}
+
+extension Frame {
+    /// `overlays` drawn on top, in order.
+    public func adding(_ overlays: [OverlayLayer], w: Double, h: Double) -> Frame {
+        var f = self
+        f.layers += overlays.filter { !$0.hidden }.map { $0.placed(w: w, h: h) }
+        return f
+    }
+}

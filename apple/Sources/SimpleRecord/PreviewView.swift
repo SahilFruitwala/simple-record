@@ -180,6 +180,11 @@ struct PermissionCard: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)
+            Text("Already switched on in System Settings? That switch belongs to an older build. Select SimpleRecord there, remove it with the − button, then allow it again and restart.")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
             HStack {
                 Button("Open System Settings") { model.requestScreenAccess() }
                     .buttonStyle(.borderedProminent)

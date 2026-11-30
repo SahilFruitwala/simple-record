@@ -64,6 +64,12 @@ struct AppCommands: Commands {
             }
             .disabled(model.recentProjects.isEmpty)
             Divider()
+            Button("Record Area…") { model.chooseRegion() }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(model.status.recording)
+            Button("Record Whole Display") { model.settings.region = nil }
+                .disabled(model.status.recording || model.settings.region == nil)
+            Divider()
             Button(model.status.recording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             Button(model.status.paused ? "Resume" : "Pause") { model.togglePause() }
@@ -176,7 +182,7 @@ struct ContentView: View {
                 .padding(18)
             }
             .scrollIndicators(.never)
-            .frame(width: 300)
+            .frame(width: 320)
             .background(.ultraThinMaterial)
             .overlay(alignment: .leading) { Divider().ignoresSafeArea() }
         }

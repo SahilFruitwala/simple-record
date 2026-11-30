@@ -53,11 +53,13 @@ public struct Look: Codable, Hashable, Sendable {
     public var zoomLevel = SmartZoom.defaultLevel
     /// Shutter angle for motion blur in degrees (0 turns it off, 180 is film).
     public var shutterAngle = 180.0
+    /// Pictures, text and colour drawn over the scene, bottom first.
+    public var overlays: [OverlayLayer] = []
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case scene, canvas, canvasChosen, pip, background, cursor, zoomLevel, shutterAngle
+        case scene, canvas, canvasChosen, pip, background, cursor, zoomLevel, shutterAngle, overlays
     }
 
     public init(from decoder: Decoder) throws {
@@ -71,12 +73,14 @@ public struct Look: Codable, Hashable, Sendable {
         cursor = c.decode(.cursor, or: d.cursor)
         zoomLevel = c.decode(.zoomLevel, or: d.zoomLevel)
         shutterAngle = c.decode(.shutterAngle, or: d.shutterAngle)
+        overlays = c.decode(.overlays, or: [])
     }
 
     /// Values in range.
     public var normalized: Look {
         var l = self
         l.shutterAngle = l.shutterAngle.clamped(0, 360)
+        l.overlays = l.overlays.map(\.normalized)
         l.zoomLevel = l.zoomLevel.clamped(SmartZoom.levels.lowerBound, SmartZoom.levels.upperBound)
         l.pip.size = l.pip.size.clamped(0.08, 0.6)
         l.pip.roundness = l.pip.roundness.clamped(0, 1)
@@ -108,7 +112,7 @@ public struct Look: Codable, Hashable, Sendable {
     /// The scene resolved for a `w`x`h` frame.
     public func frame(w: Double, h: Double, screenAspect: Double, camAspect: Double, hasCamera: Bool) -> Frame {
         let env = Env(w: w, h: h, screenAspect: screenAspect, camAspect: camAspect, pip: pip, background: background)
-        return (hasCamera ? scene : .screen).resolve(env)
+        return (hasCamera ? scene : .screen).resolve(env).adding(overlays, w: w, h: h)
     }
 }
 
@@ -132,6 +136,9 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public var displayID: UInt32?
     /// Record one window (CGWindowID) instead of a display.
     public var windowID: UInt32?
+    /// Record only this part of the display, in points from its top left.
+    /// Ignored when recording a window.
+    public var region: CaptureRegion?
 
     public var outputFolder: String?
     /// Draw the preview at half the rate and resolution.
@@ -142,7 +149,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, camera, cameraID
-        case displayID, windowID, outputFolder, lowPowerPreview, hotkeys
+        case displayID, windowID, region, outputFolder, lowPowerPreview, hotkeys
     }
 
     public init(from decoder: Decoder) throws {
@@ -160,6 +167,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         cameraID = c.decode(.cameraID, or: nil)
         displayID = c.decode(.displayID, or: nil)
         windowID = c.decode(.windowID, or: nil)
+        region = c.decode(.region, or: nil)
         outputFolder = c.decode(.outputFolder, or: nil)
         lowPowerPreview = c.decode(.lowPowerPreview, or: d.lowPowerPreview)
         hotkeys = c.decode(.hotkeys, or: d.hotkeys)
@@ -220,4 +228,30 @@ public struct Hotkeys: Codable, Hashable, Sendable {
 
     /// Two actions on one shortcut.
     public var hasConflict: Bool { record != nil && record == pause }
+}
+
+/// A rectangle of a display, in points from its top left.
+public struct CaptureRegion: Codable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x; self.y = y; self.width = width; self.height = height
+    }
+
+    /// Smallest region worth recording, in points.
+    public static let minimumSide = 64.0
+
+    /// Inside a display of `w`x`h` points, at least `minimumSide` a side,
+    /// or nil when it can't be.
+    public func clamped(toWidth w: Double, height h: Double) -> CaptureRegion? {
+        let x0 = max(0, x), y0 = max(0, y)
+        let x1 = min(w, x + width), y1 = min(h, y + height)
+        guard x1 - x0 >= Self.minimumSide, y1 - y0 >= Self.minimumSide else { return nil }
+        return CaptureRegion(x: x0.rounded(), y: y0.rounded(), width: (x1 - x0).rounded(), height: (y1 - y0).rounded())
+    }
+
+    public var label: String { "\(Int(width))×\(Int(height)) pt" }
 }

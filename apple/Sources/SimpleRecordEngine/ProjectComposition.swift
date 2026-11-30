@@ -89,9 +89,15 @@ final class ProjectVideoCompositor: NSObject, AVVideoCompositing, @unchecked Sen
         let shutter = project.look.shutterFraction / fps * ins.speed
         let snap = FrameDescriber.describe(project, motion: state.motion, at: s, shutter: shutter,
                                            width: Double(size.width), height: Double(size.height))
+        let filters = FrameFilters.shared
+        let screen = request.sourceFrame(byTrackID: ins.screenTrack).map { filters.redact($0, regions: project.blurs(at: s)) }
+        var camera = ins.cameraTrack.flatMap { request.sourceFrame(byTrackID: $0) }
+        if let c = camera, project.look(at: s).pip.effects.removeBackground {
+            camera = filters.cutOut(c) ?? c
+        }
         let textures = FrameTextures(metal: state.compositor.metal,
-                                     screen: request.sourceFrame(byTrackID: ins.screenTrack),
-                                     camera: ins.cameraTrack.flatMap { request.sourceFrame(byTrackID: $0) },
+                                     screen: screen,
+                                     camera: camera,
                                      cursors: state.cursors,
                                      background: BackgroundImages.shared.texture(for: project.look.background,
                                                                                  aspect: Double(size.width / size.height)))
@@ -178,6 +184,29 @@ public struct ProjectComposition: @unchecked Sendable {
                                                 screenTrack: screenTrack.trackID, cameraTrack: cameraTrack?.trackID,
                                                 sourceStart: clip.start, speed: clip.speed, box: box))
             at = at + scaled
+        }
+
+        // Music under the whole edit: looped to fill it, faded out at the end.
+        if let music = audio.music, FileManager.default.fileExists(atPath: music.path),
+           let song = try await AVURLAsset(url: URL(fileURLWithPath: music.path)).loadTracks(withMediaType: .audio).first,
+           let t = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            let songRange = try await song.load(.timeRange)
+            var cursor = CMTime.zero
+            while cursor < at, songRange.duration.seconds > 0.1 {
+                let n = min(songRange.duration, at - cursor)
+                try t.insertTimeRange(CMTimeRange(start: songRange.start, duration: n), of: song, at: cursor)
+                cursor = cursor + n
+                if !music.loop { break }
+            }
+            let p = AVMutableAudioMixInputParameters(track: t)
+            let v = Float(music.volume.clamped(0, 1))
+            p.setVolume(v, at: .zero)
+            let fade = min(music.fadeOut, at.seconds / 2)
+            if fade > 0.05 {
+                p.setVolumeRamp(fromStartVolume: v, toEndVolume: 0,
+                                timeRange: CMTimeRange(start: at - time(fade), duration: time(fade)))
+            }
+            mixes.append(p)
         }
 
         let video = AVMutableVideoComposition()

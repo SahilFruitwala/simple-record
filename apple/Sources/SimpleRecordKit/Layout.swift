@@ -163,6 +163,12 @@ public func squircleExponent(_ roundness: Double) -> Double {
 public enum Place: Codable, Hashable, Sendable {
     case corner(Corner)
     case at(x: Double, y: Double)
+    /// Centred on the top or bottom edge, flush against it (landscape frames).
+    case edge(Edge)
+}
+
+public enum Edge: String, Codable, CaseIterable, Sendable {
+    case top, bottom
 }
 
 /// A layer's outline.
@@ -215,14 +221,35 @@ public struct CameraEffects: Codable, Hashable, Sendable {
     public var contrast = 1.0
     /// 0 to 2 (1 leaves it).
     public var saturation = 1.0
+    /// Cut you out of your room (Vision person segmentation), no green
+    /// screen needed.
+    public var removeBackground = false
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case chromaKey, keyColor, similarity, smoothness, spill, brightness, contrast, saturation, removeBackground
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = CameraEffects()
+        chromaKey = c.decode(.chromaKey, or: d.chromaKey)
+        keyColor = c.decode(.keyColor, or: d.keyColor)
+        similarity = c.decode(.similarity, or: d.similarity)
+        smoothness = c.decode(.smoothness, or: d.smoothness)
+        spill = c.decode(.spill, or: d.spill)
+        brightness = c.decode(.brightness, or: d.brightness)
+        contrast = c.decode(.contrast, or: d.contrast)
+        saturation = c.decode(.saturation, or: d.saturation)
+        removeBackground = c.decode(.removeBackground, or: d.removeBackground)
+    }
 
     public static let green = RGB(0, 255, 0)
     public static let blue = RGB(0, 0, 255)
 
     public var correctsColor: Bool { brightness != 0 || contrast != 1 || saturation != 1 }
-    public var isIdentity: Bool { !chromaKey && !correctsColor }
+    public var isIdentity: Bool { !chromaKey && !correctsColor && !removeBackground }
 
     public var normalized: CameraEffects {
         var e = self
@@ -303,6 +330,9 @@ public struct PipSpec: Codable, Hashable, Sendable {
         case .at(let cx, let cy):
             x = (cx * w - ow / 2).rounded()
             y = (cy * h - oh / 2).rounded()
+        case .edge(let e):
+            x = ((w - ow) / 2).rounded()
+            y = e == .top ? 0 : h - oh
         }
         return Rect(x: x.clamped(0, max(0, w - ow)), y: y.clamped(0, max(0, h - oh)), w: ow, h: oh)
     }
@@ -318,6 +348,22 @@ public struct PipSpec: Codable, Hashable, Sendable {
             let q = p.rect(w: w, h: h, camAspect: camAspect)
             let d = hypot(q.midX - r.midX, q.midY - r.midY)
             if d <= radius * w, d < (best?.1 ?? .infinity) { best = (k, d) }
+        }
+        return best?.0
+    }
+
+    /// The edge whose pinned position is within `radius` (a fraction of the
+    /// width) of the overlay's center, on landscape frames only.
+    public func snapEdge(w: Double, h: Double, camAspect: Double, radius: Double) -> Edge? {
+        guard w > h else { return nil }
+        let r = rect(w: w, h: h, camAspect: camAspect)
+        var best: (Edge, Double)?
+        for e in Edge.allCases {
+            var p = self
+            p.place = .edge(e)
+            let q = p.rect(w: w, h: h, camAspect: camAspect)
+            let d = hypot(q.midX - r.midX, q.midY - r.midY)
+            if d <= radius * w, d < (best?.1 ?? .infinity) { best = (e, d) }
         }
         return best?.0
     }
@@ -419,7 +465,9 @@ extension Placed {
     /// they always agree.
     public func visibleSource(_ r: Rect, sourceAspect: Double, zoom: ZoomView = .identity,
                               focus: Point = .center) -> Rect {
-        let crop = covers ? coverCrop(sourceAspect: sourceAspect, boxAspect: r.aspect, center: focus)
+        // Only the screen follows the pointer; a camera stays centred on you.
+        let center = content == .screen ? focus : .center
+        let crop = covers ? coverCrop(sourceAspect: sourceAspect, boxAspect: r.aspect, center: center)
                           : Rect(x: 0, y: 0, w: 1, h: 1)
         return content == .screen ? subRect(crop, zoom.rect) : crop
     }

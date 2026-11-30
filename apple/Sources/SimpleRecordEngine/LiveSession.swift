@@ -53,6 +53,9 @@ public final class LiveSession: @unchecked Sendable {
     private let renderQueue = DispatchQueue(label: "live.render", qos: .userInteractive)
     private let animator = SceneAnimator()
     private var look = Look()
+    /// Layout switches made during the current recording (main thread).
+    private var sceneLog: [SceneChange] = []
+    private var recordedLook: Look?
     private var hasCamera = false
     private var size = (w: 1920.0, h: 1080.0)
     private var previewInFlight = false
@@ -86,7 +89,9 @@ public final class LiveSession: @unchecked Sendable {
     // MARK: Sources
 
     public func startSources(_ s: RecorderSettings) async throws {
-        try await screen.start(.init(displayID: s.displayID, windowID: s.windowID, fps: s.fps, showCursor: false,
+        try await screen.start(.init(displayID: s.displayID, windowID: s.windowID,
+                                     region: s.region.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) },
+                                     fps: s.fps, showCursor: false,
                                      systemAudio: s.systemAudio,
                                      microphone: s.microphone, microphoneID: s.microphoneID))
         try updateCamera(s)
@@ -117,6 +122,13 @@ public final class LiveSession: @unchecked Sendable {
         let screenSize = screenFrame.size ?? screen.display.map { ($0.width, $0.height) } ?? (2560, 1600)
         let camSize = cameraFrame.size
         let hasCamera = s.camera && camSize != nil
+        if let r = recorder, let last = sceneLog.last.map({ ($0.scene, $0.pip) }) ?? recordedLook.map({ ($0.scene, $0.pip) }),
+           last.0 != s.look.scene || last.1 != s.look.pip {
+            let t = r.elapsed
+            // A drag or slider sends many updates: fold those within the glide into one switch.
+            if let prev = sceneLog.last, t - prev.time < sceneTransition { sceneLog.removeLast() }
+            sceneLog.append(SceneChange(time: t, scene: s.look.scene, pip: s.look.pip))
+        }
         renderQueue.async { [self] in
             look = s.look
             self.hasCamera = hasCamera
@@ -153,7 +165,9 @@ public final class LiveSession: @unchecked Sendable {
             let shutter = look.shutterFraction / 60
             var snap = animator.snapshot(shutter: shutter)
             addCursor(to: &snap, pose: pose, images: images, pointsWide: pointsWide, now: now)
-            let frame = FrameTextures(metal: metal, screen: screenFrame.value, camera: cameraFrame.value, cursors: textures,
+            var cam = cameraFrame.value
+            if let c = cam, look.pip.effects.removeBackground { cam = FrameFilters.shared.cutOut(c) ?? c }
+            let frame = FrameTextures(metal: metal, screen: screenFrame.value, camera: cam, cursors: textures,
                                       background: BackgroundImages.shared.texture(for: look.background, aspect: size.w / size.h))
             guard let cb = metal.queue.makeCommandBuffer() else { return }
             compositor.encode(snap, textures: frame, into: drawable.texture, commandBuffer: cb)
@@ -218,6 +232,8 @@ public final class LiveSession: @unchecked Sendable {
         recorder = r
         Log.record.info("Recording \(files.folder.lastPathComponent, privacy: .public): screen \(screenSize.0)x\(screenSize.1), camera \(camSize != nil), \(s.fps) fps")
         cursorLog = []
+        sceneLog = []
+        recordedLook = s.look
         cursor.start()
         let area = screen.captureArea
         let timer = Timer(timeInterval: 1.0 / Double(s.fps), repeats: true) { [weak self] _ in
@@ -259,7 +275,10 @@ public final class LiveSession: @unchecked Sendable {
                                  screenHeight: screenSize.1 & ~1, cameraWidth: cam?.0, cameraHeight: cam?.1,
                                  systemAudioTrack: r.systemAudioTrack, micTrack: r.micTrack)
         var project = EditProject(name: r.files.folder.deletingPathExtension().lastPathComponent, recording: info,
-                                  look: s.look)
+                                  look: recordedLook ?? s.look)
+        project.sceneChanges = sceneLog
+        sceneLog = []
+        recordedLook = nil
         project.autoZoom(log)
         try r.files.save(project)
         return r.files

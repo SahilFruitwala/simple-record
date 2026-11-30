@@ -1,3 +1,4 @@
+import Combine
 import ApplicationServices
 import AVFoundation
 import SwiftUI
@@ -95,11 +96,17 @@ struct WelcomeView: View {
             VStack(spacing: 10) {
                 ForEach(Permission.allCases) { p in row(p) }
             }
+            if states[.screen] == false {
+                Label("Already switched on in System Settings? That switch belongs to an older build. Select SimpleRecord there, remove it with the − button, then allow it again and restart.", systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Button("Restart SimpleRecord") { relaunch() }
                     .help("macOS applies Screen Recording after a restart")
                 Spacer()
-                Button(states[.screen] == true ? "Start Recording" : "Continue Without Screen Recording") {
+                Button(states[.screen] == true ? "Get Started" : "Continue Without Screen Recording") {
                     UserDefaults.standard.set(true, forKey: "welcomed")
                     dismiss()
                     Task { await model.restartSources() }
@@ -124,8 +131,9 @@ struct WelcomeView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(p.title).font(.headline)
                 Text(p.why).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
+            Spacer(minLength: 12)
             if on {
                 Label("Allowed", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
