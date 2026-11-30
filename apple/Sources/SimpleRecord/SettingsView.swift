@@ -1,0 +1,150 @@
+import AppKit
+import SimpleRecordEngine
+import SimpleRecordKit
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        TabView {
+            Tab("Recording", systemImage: "record.circle") { RecordingSettings() }
+            Tab("Audio", systemImage: "waveform") { AudioSettings() }
+            Tab("Shortcuts", systemImage: "keyboard") { ShortcutSettings() }
+        }
+        .frame(width: 480)
+        .scenePadding()
+    }
+}
+
+struct RecordingSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Picker("Record", selection: $model.settings.windowID) {
+                Text("The whole display").tag(UInt32?.none)
+                if !model.windows.isEmpty {
+                    Divider()
+                    ForEach(model.windows) { w in Text(w.label).lineLimit(1).tag(Optional(w.id)) }
+                }
+            }
+            .task { await model.refreshWindows() }
+            if model.settings.windowID == nil {
+                LabeledContent("Area") {
+                    HStack {
+                        Text(model.settings.region?.label ?? "Whole display").foregroundStyle(.secondary)
+                        Button("Choose…") { model.chooseRegion() }
+                        if model.settings.region != nil {
+                            Button("Reset") { model.settings.region = nil }
+                        }
+                    }
+                }
+                .disabled(model.status.recording)
+            }
+            if model.displays.count > 1 && model.settings.windowID == nil {
+                Picker("Display", selection: $model.settings.displayID) {
+                    Text("Main display").tag(UInt32?.none)
+                    ForEach(model.displays) { d in
+                        Text("\(d.name) (\(d.width)×\(d.height))").tag(Optional(d.id))
+                    }
+                }
+            }
+            Picker("Export size", selection: $model.settings.longSide) {
+                Text("1280 (720p)").tag(1280)
+                Text("1920 (1080p)").tag(1920)
+                Text("2560 (1440p)").tag(2560)
+                Text("3840 (4K)").tag(3840)
+                Text("5120 (5K)").tag(5120)
+            }
+            Picker("Frame rate", selection: $model.settings.fps) {
+                ForEach([24, 30, 60, 120], id: \.self) { Text("\($0) fps").tag($0) }
+            }
+            Picker("Export codec", selection: $model.settings.codec) {
+                ForEach(VideoCodec.allCases) { Text($0.label).tag($0) }
+            }
+            Picker("File", selection: $model.settings.container) {
+                Text(".mov").tag(Container.mov)
+                Text(".mp4").tag(Container.mp4)
+            }
+            Picker("Camera size", selection: $model.settings.cameraResolution) {
+                ForEach(CameraResolution.allCases) { Text($0.label).tag($0) }
+            }
+            Toggle(isOn: $model.settings.showSelf) {
+                Text("Show SimpleRecord in recordings")
+                Text("Leaves this app's own windows in a display capture, for demos.")
+            }
+            Toggle("Low-power preview (half the rate and resolution)", isOn: $model.settings.lowPowerPreview)
+            LabeledContent("Save to") {
+                HStack {
+                    Text(model.outputFolder.path(percentEncoded: false)).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                    Button("Choose…") { chooseFolder() }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(model.status.recording)
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = model.outputFolder
+        if panel.runModal() == .OK, let url = panel.url {
+            model.settings.outputFolder = url.path
+        }
+    }
+}
+
+struct AudioSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Toggle("Record system audio", isOn: $model.settings.systemAudio)
+            Toggle("Record the microphone", isOn: $model.settings.microphone)
+            if model.settings.microphone {
+                Picker("Microphone", selection: $model.settings.microphoneID) {
+                    Text("Default").tag(String?.none)
+                    ForEach(model.microphones) { Text($0.name).tag(Optional($0.id)) }
+                }
+                Toggle(isOn: $model.settings.cleanMic) {
+                    Text("Clean up the mic while recording")
+                    Text("Low cut, noise gate and compressor, applied as you record. The editor's Enhance adds voice isolation.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(model.status.recording)
+    }
+}
+
+struct ShortcutSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            LabeledContent("Start / stop recording") { HotkeyField(hotkey: $model.settings.hotkeys.record) }
+            LabeledContent("Pause / resume") { HotkeyField(hotkey: $model.settings.hotkeys.pause) }
+            LabeledContent("Save replay") { HotkeyField(hotkey: $model.settings.hotkeys.saveReplay) }
+            LabeledContent("Go live / stop stream") { HotkeyField(hotkey: $model.settings.hotkeys.stream) }
+            LabeledContent("Next layout") { HotkeyField(hotkey: $model.settings.hotkeys.nextScene) }
+            LabeledContent("Previous layout") { HotkeyField(hotkey: $model.settings.hotkeys.previousScene) }
+            LabeledContent("Go Live (studio mode)") { HotkeyField(hotkey: $model.settings.hotkeys.studioGo) }
+            if model.settings.hotkeys.hasConflict {
+                Label("Two actions have the same shortcut", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+            }
+            Text("These work while another app is in front. In the editor: Space plays, ⌘B splits, Delete removes the selection, the arrows step a frame.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
+    }
+}

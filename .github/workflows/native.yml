@@ -1,0 +1,45 @@
+name: Native app
+
+# The Swift app in apple/ (see apple/PLAN.md).
+on:
+  push:
+    paths:
+      - "apple/**"
+      - "support/**"
+      - ".github/workflows/native.yml"
+  pull_request:
+    paths:
+      - "apple/**"
+      - "support/**"
+      - ".github/workflows/native.yml"
+  workflow_dispatch:
+
+jobs:
+  native:
+    name: Native app (Swift) build and tests (macOS)
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: apple
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: swift --version && xcodebuild -version
+      - name: Build
+        run: swift build -c release
+      - name: Kit tests (layouts, springs, smart zoom)
+        run: swift test
+      - name: Compile the compositor's shaders
+        run: |
+          cat > /tmp/shaders.swift <<'SWIFT'
+          import Metal
+          let source = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
+          let start = source.range(of: "#\"\"\"\n")!.upperBound
+          let end = source.range(of: "\"\"\"#", options: .backwards)!.lowerBound
+          let device = MTLCreateSystemDefaultDevice()!
+          _ = try device.makeLibrary(source: String(source[start..<end]), options: nil)
+          print("Shaders compile on", device.name)
+          SWIFT
+          swift /tmp/shaders.swift Sources/SimpleRecordEngine/Shaders.swift
+      - name: App bundle
+        run: scripts/bundle.sh release

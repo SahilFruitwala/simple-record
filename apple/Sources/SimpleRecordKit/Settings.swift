@@ -1,0 +1,326 @@
+import Foundation
+
+public enum VideoCodec: String, Codable, CaseIterable, Identifiable, Sendable {
+    case hevc, h264, prores
+
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .hevc: "HEVC"
+        case .h264: "H.264"
+        case .prores: "ProRes 422"
+        }
+    }
+}
+
+public enum Container: String, Codable, CaseIterable, Identifiable, Sendable {
+    case mov, mp4
+    public var id: String { rawValue }
+}
+
+/// How the pointer is drawn: it's recorded as positions and images and
+/// drawn again, smoothed, at any size.
+public struct CursorStyle: Codable, Hashable, Sendable {
+    public var visible = true
+    /// Size relative to the real pointer (0.5-3).
+    public var size = 1.5
+    /// 0 follows the recording exactly, 1 glides (spring response 0.02-0.3 s).
+    public var smoothing = 0.6
+    /// A ring spreads from each click.
+    public var clickRipple = true
+    /// Fade the pointer out when it hasn't moved for a while.
+    public var hideWhenIdle = true
+
+    public init() {}
+
+    public var spring: SpringParams {
+        SpringParams(response: 0.02 + 0.28 * smoothing.clamped(0, 1), dampingFraction: 1)
+    }
+}
+
+/// How a recording looks: the scene, its frame and style, the pointer and
+/// the motion. The recorder starts each project with the user's look, and
+/// the project keeps its own.
+public struct Look: Codable, Hashable, Sendable {
+    public var scene: SceneTemplate = .screenCam
+    public var canvas: Canvas = .source
+    /// The user picked the canvas (don't switch it with the scene).
+    public var canvasChosen = false
+    public var pip = PipSpec()
+    public var background: Background = .default
+    public var cursor = CursorStyle()
+    /// Magnification of new zooms.
+    public var zoomLevel = SmartZoom.defaultLevel
+    /// Shutter angle for motion blur in degrees (0 turns it off, 180 is film).
+    public var shutterAngle = 180.0
+    /// Pictures, text and colour drawn over the scene, bottom first.
+    public var overlays: [OverlayLayer] = []
+    /// Chrome around the screen.
+    public var device: DeviceFrame = .none
+    /// How a layout switch looks, and how long it takes.
+    public var transition: TransitionStyle = .move
+    public var transitionSeconds = 0.5
+
+    public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case scene, canvas, canvasChosen, pip, background, cursor, zoomLevel, shutterAngle, overlays, device
+        case transition, transitionSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Look()
+        scene = c.decode(.scene, or: d.scene)
+        canvas = c.decode(.canvas, or: d.canvas)
+        canvasChosen = c.decode(.canvasChosen, or: d.canvasChosen)
+        pip = c.decode(.pip, or: d.pip)
+        background = c.decode(.background, or: d.background)
+        cursor = c.decode(.cursor, or: d.cursor)
+        zoomLevel = c.decode(.zoomLevel, or: d.zoomLevel)
+        shutterAngle = c.decode(.shutterAngle, or: d.shutterAngle)
+        overlays = c.decode(.overlays, or: [])
+        device = c.decode(.device, or: .none)
+        transition = c.decode(.transition, or: .move)
+        transitionSeconds = c.decode(.transitionSeconds, or: 0.5)
+    }
+
+    /// Values in range.
+    public var normalized: Look {
+        var l = self
+        l.shutterAngle = l.shutterAngle.clamped(0, 360)
+        l.overlays = l.overlays.map(\.normalized)
+        l.zoomLevel = l.zoomLevel.clamped(SmartZoom.levels.lowerBound, SmartZoom.levels.upperBound)
+        l.pip.size = l.pip.size.clamped(0.08, 0.6)
+        l.pip.roundness = l.pip.roundness.clamped(0, 1)
+        l.pip.shadow = l.pip.shadow.clamped(0, 1)
+        l.background.inset = l.background.inset.clamped(0, 0.25)
+        l.background.corner = l.background.corner.clamped(0, 0.1)
+        l.background.shadow = l.background.shadow.clamped(0, 1)
+        l.background.blur = l.background.blur.clamped(0, 0.1)
+        l.cursor.size = l.cursor.size.clamped(0.5, 3)
+        l.cursor.smoothing = l.cursor.smoothing.clamped(0, 1)
+        l.transitionSeconds = l.transitionSeconds.clamped(0.1, 2)
+        return l
+    }
+
+    /// The shutter as a share of a frame.
+    public var shutterFraction: Double { shutterAngle / 360 }
+
+    /// Picks a scene, switching the canvas to the one it suggests unless the
+    /// user chose one.
+    public mutating func choose(_ s: SceneTemplate) {
+        scene = s
+        if !canvasChosen { canvas = s.suggestedCanvas ?? .source }
+    }
+
+    public mutating func choose(_ c: Canvas) {
+        canvas = c
+        canvasChosen = c != (scene.suggestedCanvas ?? .source)
+    }
+
+    /// The scene resolved for a `w`x`h` frame.
+    public func frame(w: Double, h: Double, screenAspect: Double, camAspect: Double, hasCamera: Bool) -> Frame {
+        let env = Env(w: w, h: h, screenAspect: screenAspect, camAspect: camAspect, pip: pip, background: background)
+        return (hasCamera ? scene : .screen).resolve(env).wrapping(screenIn: device, w: w, h: h).adding(overlays, w: w, h: h)
+    }
+}
+
+/// How the scene changes on a layout switch.
+public enum TransitionStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// Instant.
+    case cut
+    /// Cross-dissolve from the old layout to the new one.
+    case fade
+    /// Layers glide to their new places; others fade in or out.
+    case move
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .cut: "Cut"
+        case .fade: "Fade"
+        case .move: "Move"
+        }
+    }
+}
+
+/// The camera's capture size.
+public enum CameraResolution: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto, p720 = "720p", p1080 = "1080p", p4k = "4k"
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .auto: "Automatic"
+        case .p720: "720p"
+        case .p1080: "1080p"
+        case .p4k: "4K"
+        }
+    }
+}
+
+/// What and how to capture, saved between launches.
+public struct RecorderSettings: Codable, Hashable, Sendable {
+    /// The look new recordings start with.
+    public var look = Look()
+
+    public var fps = 60
+    /// Longest side of exports in pixels.
+    public var longSide = 2560
+    public var codec: VideoCodec = .hevc
+    public var container: Container = .mov
+
+    public var systemAudio = true
+    public var microphone = true
+    public var microphoneID: String?
+    /// Clean up the mic as it's recorded (low cut, gate, compressor).
+    public var cleanMic = false
+    /// The microphone's name, to find it again if its ID changes (some USB mics).
+    public var microphoneName: String?
+    public var camera = true
+    public var cameraID: String?
+    public var cameraResolution: CameraResolution = .auto
+    /// Record every window of this app (bundle ID) on the display, and nothing else.
+    public var appBundleID: String?
+    /// Leave SimpleRecord's own windows in display captures (for demos).
+    public var showSelf = false
+    /// The display to record (CGDirectDisplayID), or nil for the main one.
+    public var displayID: UInt32?
+    /// Record one window (CGWindowID) instead of a display.
+    public var windowID: UInt32?
+    /// Record only this part of the display, in points from its top left.
+    /// Ignored when recording a window.
+    public var region: CaptureRegion?
+
+    public var outputFolder: String?
+    /// Draw the preview at half the rate and resolution.
+    public var lowPowerPreview = false
+    public var hotkeys = Hotkeys()
+
+    public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, cleanMic, camera, cameraID
+        case displayID, windowID, region, outputFolder, lowPowerPreview, hotkeys
+        case microphoneName, cameraResolution, appBundleID, showSelf
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = RecorderSettings()
+        look = c.decode(.look, or: d.look)
+        fps = c.decode(.fps, or: d.fps)
+        longSide = c.decode(.longSide, or: d.longSide)
+        codec = c.decode(.codec, or: d.codec)
+        container = c.decode(.container, or: d.container)
+        systemAudio = c.decode(.systemAudio, or: d.systemAudio)
+        microphone = c.decode(.microphone, or: d.microphone)
+        microphoneID = c.decode(.microphoneID, or: nil)
+        cleanMic = c.decode(.cleanMic, or: false)
+        camera = c.decode(.camera, or: d.camera)
+        cameraID = c.decode(.cameraID, or: nil)
+        displayID = c.decode(.displayID, or: nil)
+        windowID = c.decode(.windowID, or: nil)
+        region = c.decode(.region, or: nil)
+        outputFolder = c.decode(.outputFolder, or: nil)
+        lowPowerPreview = c.decode(.lowPowerPreview, or: d.lowPowerPreview)
+        hotkeys = c.decode(.hotkeys, or: d.hotkeys)
+        microphoneName = c.decode(.microphoneName, or: nil)
+        cameraResolution = c.decode(.cameraResolution, or: .auto)
+        appBundleID = c.decode(.appBundleID, or: nil)
+        showSelf = c.decode(.showSelf, or: false)
+    }
+
+    public var normalized: RecorderSettings {
+        var s = self
+        s.fps = [24, 25, 30, 50, 60, 120].min { abs($0 - self.fps) < abs($1 - self.fps) } ?? 60
+        s.longSide = s.longSide.clamped(640, 7680)
+        s.look = s.look.normalized
+        return s
+    }
+}
+
+/// A global keyboard shortcut: a key (macOS virtual key code) and modifiers.
+public struct Hotkey: Codable, Hashable, Sendable {
+    public var keyCode: UInt16
+    public var command = false
+    public var shift = false
+    public var option = false
+    public var control = false
+
+    public init(keyCode: UInt16, command: Bool = false, shift: Bool = false, option: Bool = false, control: Bool = false) {
+        self.keyCode = keyCode; self.command = command; self.shift = shift; self.option = option; self.control = control
+    }
+
+    /// Shortcuts need at least one of ⌘, ⌥ or ⌃ (or a function key), or
+    /// they'd steal typing.
+    public var isUsable: Bool { command || option || control || Self.functionKeys.contains(keyCode) }
+
+    /// As macOS shows it, e.g. "⇧⌘R".
+    public var label: String {
+        (control ? "⌃" : "") + (option ? "⌥" : "") + (shift ? "⇧" : "") + (command ? "⌘" : "") + Self.keyName(keyCode)
+    }
+
+    static let functionKeys: Set<UInt16> = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+
+    /// ANSI key names by virtual key code.
+    public static func keyName(_ code: UInt16) -> String {
+        let names: [UInt16: String] = [
+            0: "A", 11: "B", 8: "C", 2: "D", 14: "E", 3: "F", 5: "G", 4: "H", 34: "I", 38: "J", 40: "K", 37: "L",
+            46: "M", 45: "N", 31: "O", 35: "P", 12: "Q", 15: "R", 1: "S", 17: "T", 32: "U", 9: "V", 13: "W", 7: "X",
+            16: "Y", 6: "Z", 29: "0", 18: "1", 19: "2", 20: "3", 21: "4", 23: "5", 22: "6", 26: "7", 28: "8", 25: "9",
+            122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9",
+            109: "F10", 103: "F11", 111: "F12", 49: "Space", 36: "↩", 53: "⎋", 51: "⌫", 48: "⇥",
+            123: "←", 124: "→", 125: "↓", 126: "↑", 27: "-", 24: "=", 33: "[", 30: "]", 41: ";", 39: "'",
+            43: ",", 47: ".", 44: "/", 42: "\\", 50: "`",
+        ]
+        return names[code] ?? "Key \(code)"
+    }
+}
+
+/// The global shortcuts, which work while another app is in front.
+public struct Hotkeys: Codable, Hashable, Sendable {
+    public var record: Hotkey? = Hotkey(keyCode: 15, command: true, shift: true)   // ⇧⌘R
+    public var pause: Hotkey? = Hotkey(keyCode: 35, command: true, shift: true)    // ⇧⌘P
+    public var saveReplay: Hotkey?
+    public var stream: Hotkey?
+    public var nextScene: Hotkey?
+    public var previousScene: Hotkey?
+    /// Studio mode: the staged scene goes live.
+    public var studioGo: Hotkey?
+    public init() {}
+
+    /// Every shortcut by action, in the order Settings lists them.
+    public var all: [Hotkey?] { [record, pause, saveReplay, stream, nextScene, previousScene, studioGo] }
+
+    /// Two actions on one shortcut.
+    public var hasConflict: Bool {
+        let set = all.compactMap { $0 }
+        return Set(set).count != set.count
+    }
+}
+
+/// A rectangle of a display, in points from its top left.
+public struct CaptureRegion: Codable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x; self.y = y; self.width = width; self.height = height
+    }
+
+    /// Smallest region worth recording, in points.
+    public static let minimumSide = 64.0
+
+    /// Inside a display of `w`x`h` points, at least `minimumSide` a side,
+    /// or nil when it can't be.
+    public func clamped(toWidth w: Double, height h: Double) -> CaptureRegion? {
+        let x0 = max(0, x), y0 = max(0, y)
+        let x1 = min(w, x + width), y1 = min(h, y + height)
+        guard x1 - x0 >= Self.minimumSide, y1 - y0 >= Self.minimumSide else { return nil }
+        return CaptureRegion(x: x0.rounded(), y: y0.rounded(), width: (x1 - x0).rounded(), height: (y1 - y0).rounded())
+    }
+
+    public var label: String { "\(Int(width))×\(Int(height)) pt" }
+}
