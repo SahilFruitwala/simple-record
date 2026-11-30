@@ -9,6 +9,8 @@ import VideoToolbox
 final class LiveEncoder: @unchecked Sendable {
     let width: Int
     let height: Int
+    let bitrate: Int
+    let keyframe: Double
     private var session: VTCompressionSession?
     /// Each encoded frame (on a VideoToolbox thread).
     var onSample: ((CMSampleBuffer) -> Void)?
@@ -16,6 +18,8 @@ final class LiveEncoder: @unchecked Sendable {
     init(width: Int, height: Int, fps: Int, bitrate: Int, keyframeSeconds: Double = 2) throws {
         self.width = width
         self.height = height
+        self.bitrate = bitrate
+        self.keyframe = keyframeSeconds
         var s: VTCompressionSession?
         let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
         let status = VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
@@ -28,6 +32,8 @@ final class LiveEncoder: @unchecked Sendable {
         set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse!)
         set(kVTCompressionPropertyKey_AverageBitRate, bitrate)
+        // Near-constant bitrate, as streaming services want: cap each second at 1.5x.
+        set(kVTCompressionPropertyKey_DataRateLimits, [bitrate / 8 * 3 / 2, 1] as CFArray)
         set(kVTCompressionPropertyKey_ExpectedFrameRate, fps)
         set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, keyframeSeconds)
         set(kVTCompressionPropertyKey_MaxKeyFrameInterval, Int(Double(fps) * keyframeSeconds))

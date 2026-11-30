@@ -133,6 +133,8 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public var systemAudio = true
     public var microphone = true
     public var microphoneID: String?
+    /// Clean up the mic as it's recorded (low cut, gate, compressor).
+    public var cleanMic = false
     public var camera = true
     public var cameraID: String?
     /// The display to record (CGDirectDisplayID), or nil for the main one.
@@ -151,7 +153,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, camera, cameraID
+        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, cleanMic, camera, cameraID
         case displayID, windowID, region, outputFolder, lowPowerPreview, hotkeys
     }
 
@@ -166,6 +168,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         systemAudio = c.decode(.systemAudio, or: d.systemAudio)
         microphone = c.decode(.microphone, or: d.microphone)
         microphoneID = c.decode(.microphoneID, or: nil)
+        cleanMic = c.decode(.cleanMic, or: false)
         camera = c.decode(.camera, or: d.camera)
         cameraID = c.decode(.cameraID, or: nil)
         displayID = c.decode(.displayID, or: nil)

@@ -279,6 +279,19 @@ public final class LiveSession: @unchecked Sendable {
 
     /// Starts composing the output at `fps` and encoding it for the replay
     /// buffer (and streams).
+    // Render queue: the encode's settings; a change restarts it.
+    private var liveBitrate = 6_000_000
+    private var liveLongSide = 1920
+    private var liveKeyframe = 2.0
+
+    /// Changes the live encode (restarts it at the next frame if running).
+    @MainActor
+    public func setLiveEncode(bitrate: Int, longSide: Int, keyframeSeconds: Double) {
+        renderQueue.async { [self] in
+            liveBitrate = bitrate; liveLongSide = longSide; liveKeyframe = keyframeSeconds
+        }
+    }
+
     @MainActor
     public func startLive(fps: Int = 30, bitrate: Int = 8_000_000) {
         guard liveTimer == nil else { return }
@@ -313,12 +326,14 @@ public final class LiveSession: @unchecked Sendable {
         let textures = cursor.textures
         renderQueue.async { [self] in
             guard liveOn, !liveBusy else { return }
-            let w = Int(size.w) & ~1, h = Int(size.h) & ~1
-            // A new frame shape: start the encode again at the new size.
-            if liveEncoder.map({ $0.width != w || $0.height != h }) ?? true {
+            // The frame's shape at the chosen size (never larger than composed).
+            let scale = min(1, Double(liveLongSide) / max(size.w, size.h))
+            let w = Int((size.w * scale).rounded()) & ~1, h = Int((size.h * scale).rounded()) & ~1
+            // A new frame shape or settings: start the encode again.
+            if liveEncoder.map({ $0.width != w || $0.height != h || $0.bitrate != liveBitrate || $0.keyframe != liveKeyframe }) ?? true {
                 liveEncoder?.stop()
                 replay.clear()
-                liveEncoder = try? LiveEncoder(width: w, height: h, fps: fps, bitrate: bitrate)
+                liveEncoder = try? LiveEncoder(width: w, height: h, fps: fps, bitrate: liveBitrate, keyframeSeconds: liveKeyframe)
                 liveEncoder?.onSample = { [weak self] sb in self?.liveVideo(sb) }
                 livePool = metal.makePool(width: w, height: h)
             }
@@ -424,7 +439,7 @@ public final class LiveSession: @unchecked Sendable {
         let r = try RawRecorder(files: files, fps: s.fps, screenSize: (screenSize.0 & ~1, screenSize.1 & ~1),
                                 cameraSize: camSize, systemAudio: s.systemAudio, microphone: s.microphone,
                                 firstScreen: screenFrame.value, firstCamera: s.camera ? cameraFrame.value : nil,
-                                feedSizes: feeds.frameSizes())
+                                feedSizes: feeds.frameSizes(), cleanMic: s.cleanMic)
         recorder = r
         Log.record.info("Recording \(files.folder.lastPathComponent, privacy: .public): screen \(screenSize.0)x\(screenSize.1), camera \(camSize != nil), \(s.fps) fps")
         cursorLog = []

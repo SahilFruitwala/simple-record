@@ -381,3 +381,22 @@ final class DeviceFrameTests: XCTestCase {
         }
     }
 }
+
+final class MicFilterTests: XCTestCase {
+    func testLowCutRemovesRumbleAndCompressorEvensLevel() {
+        var f = MicFilters(sampleRate: 48000)
+        // 30 Hz rumble at a voice-like level: mostly removed.
+        var rumble = (0..<48000).map { Float(sin(Double($0) * 2 * .pi * 30 / 48000) * 0.3) }
+        f.process(&rumble)
+        XCTAssertLessThan(rumble.suffix(4800).map(abs).max()!, 0.15)
+        // A loud and a quiet 1 kHz tone end up closer together.
+        var a = MicFilters(sampleRate: 48000), b = MicFilters(sampleRate: 48000)
+        var loud = (0..<9600).map { Float(sin(Double($0) * 2 * .pi * 1000 / 48000) * 0.8) }
+        var quiet = (0..<9600).map { Float(sin(Double($0) * 2 * .pi * 1000 / 48000) * 0.1) }
+        a.process(&loud); b.process(&quiet)
+        let ratioIn: Float = 8
+        let ratioOut = loud.suffix(4800).map(abs).max()! / quiet.suffix(4800).map(abs).max()!
+        XCTAssertLessThan(ratioOut, ratioIn / 2)
+        XCTAssertLessThanOrEqual(loud.map(abs).max()!, 1)
+    }
+}

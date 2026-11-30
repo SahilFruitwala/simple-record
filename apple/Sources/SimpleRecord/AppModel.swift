@@ -328,6 +328,20 @@ final class AppModel {
         didSet { Keychain.set(streamKey, for: streamURL) }
     }
     var streamState: RTMPOutput.State = .stopped
+    /// Live encode settings (stream and replay buffer), remembered.
+    var streamKbps: Int = UserDefaults.standard.object(forKey: "streamKbps") as? Int ?? 6000 {
+        didSet { UserDefaults.standard.set(streamKbps, forKey: "streamKbps"); applyLiveEncode() }
+    }
+    var streamLongSide: Int = UserDefaults.standard.object(forKey: "streamLongSide") as? Int ?? 1920 {
+        didSet { UserDefaults.standard.set(streamLongSide, forKey: "streamLongSide"); applyLiveEncode() }
+    }
+    var keyframeSeconds: Double = UserDefaults.standard.object(forKey: "keyframeSeconds") as? Double ?? 2 {
+        didSet { UserDefaults.standard.set(keyframeSeconds, forKey: "keyframeSeconds"); applyLiveEncode() }
+    }
+
+    func applyLiveEncode() {
+        session.setLiveEncode(bitrate: min(max(streamKbps, 500), 50_000) * 1000, longSide: streamLongSide, keyframeSeconds: keyframeSeconds)
+    }
 
     func loadStreamKey() { streamKey = Keychain.get(streamURL) ?? "" }
 
@@ -338,6 +352,7 @@ final class AppModel {
             return
         }
         guard !streamKey.isEmpty || streamURL.lowercased().hasPrefix("srt://") else { error = "Add your stream key first"; return }
+        applyLiveEncode()
         do {
             streamState = .connecting
             try session.startStream(url: streamURL, key: streamKey) { [weak self] state in
@@ -363,6 +378,7 @@ final class AppModel {
             guard replayOn != oldValue else { return }
             session.replayEnabled = replayOn
             if replayOn {
+                applyLiveEncode()
                 session.replay.seconds = replaySeconds
                 session.startLive()
             } else if !session.streaming {

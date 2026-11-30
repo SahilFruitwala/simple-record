@@ -106,6 +106,10 @@ struct AudioSettings: View {
                     Text("Default").tag(String?.none)
                     ForEach(model.microphones) { Text($0.name).tag(Optional($0.id)) }
                 }
+                Toggle(isOn: $model.settings.cleanMic) {
+                    Text("Clean up the mic while recording")
+                    Text("Low cut, noise gate and compressor, applied as you record. The editor's Enhance adds voice isolation.")
+                }
             }
         }
         .formStyle(.grouped)

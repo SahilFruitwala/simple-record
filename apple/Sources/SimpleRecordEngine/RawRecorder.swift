@@ -19,6 +19,10 @@ final class RawRecorder: @unchecked Sendable {
     let feedFiles: [String: String]
     private let queue = DispatchQueue(label: "record.write", qos: .userInitiated)
     let systemAudioTrack: Int?
+    /// Cleans up the mic as it's recorded, when asked.
+    private let micFilter: LiveMicFilter?
+    /// System audio is heard this long after it's captured: shift it later.
+    private let outputLatency = CMTime(seconds: min(OutputLatency.seconds() ?? 0, 0.5), preferredTimescale: 48000)
     let micTrack: Int?
 
     private let lock = NSLock()
@@ -30,7 +34,8 @@ final class RawRecorder: @unchecked Sendable {
 
     init(files: ProjectFiles, fps: Int, screenSize: (Int, Int), cameraSize: (Int, Int)?, systemAudio: Bool,
          microphone: Bool, firstScreen: CVPixelBuffer?, firstCamera: CVPixelBuffer?,
-         feedSizes: [String: (Int, Int)] = [:]) throws {
+         feedSizes: [String: (Int, Int)] = [:], cleanMic: Bool = false) throws {
+        micFilter = cleanMic ? LiveMicFilter() : nil
         self.files = files
         self.fps = fps
         try files.create()
@@ -122,8 +127,10 @@ final class RawRecorder: @unchecked Sendable {
     func audio(_ sb: CMSampleBuffer, kind: ScreenCapture.AudioKind) {
         guard let track = kind == .system ? systemAudioTrack : micTrack,
               recordingTime(sb.presentationTimeStamp) != nil else { return }
-        lock.lock(); let offset = start + pausedTotal; lock.unlock()
-        guard let shifted = sb.shifted(by: offset) else { return }
+        lock.lock(); var offset = start + pausedTotal; lock.unlock()
+        if kind == .system { offset = offset - outputLatency }
+        let source = kind == .microphone ? micFilter?.process(sb) ?? sb : sb
+        guard let shifted = source.shifted(by: offset) else { return }
         queue.async { self.screen.appendAudio(shifted, track: track) }
     }
 

@@ -29,6 +29,10 @@ struct LivePanel: View {
     }
 
     @ViewBuilder private var stream: some View {
+        streamBody
+    }
+
+    @ViewBuilder private var streamBody: some View {
         @Bindable var model = model
         let live = model.streamState != .stopped
         VStack(alignment: .leading, spacing: 8) {
@@ -67,6 +71,32 @@ struct LivePanel: View {
             .buttonStyle(.borderedProminent)
             .tint(live ? .red : .accentColor)
             .disabled(!live && model.streamKey.isEmpty && !model.streamURL.lowercased().hasPrefix("srt://"))
+            DisclosureGroup("Quality") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Size", selection: $model.streamLongSide) {
+                        Text("720p").tag(1280)
+                        Text("1080p").tag(1920)
+                        Text("1440p").tag(2560)
+                    }
+                    .pickerStyle(.segmented)
+                    HStack {
+                        Text("Bitrate")
+                        Spacer()
+                        TextField("", value: $model.streamKbps, format: .number)
+                            .frame(width: 70).multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
+                        Text("kbps").foregroundStyle(.secondary)
+                    }
+                    Picker("Keyframes every", selection: $model.keyframeSeconds) {
+                        Text("1 s").tag(1.0)
+                        Text("2 s").tag(2.0)
+                        Text("4 s").tag(4.0)
+                    }
+                    Text("Twitch: up to 6000 kbps, keyframes every 2 s. YouTube 1080p: 4500 to 9000 kbps.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.top, 4)
+            }
+            .font(.callout)
             Text(model.streamURL.lowercased().hasPrefix("srt://")
                  ? "SRT: add ?passphrase=… to the address to encrypt. The stream ID is kept in your keychain."
                  : "The key is kept in your keychain.")
