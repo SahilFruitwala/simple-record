@@ -264,3 +264,37 @@ final class ReplayRingTests: XCTestCase {
         XCTAssertEqual(ring.bytes, ring.video.count * 100 + ring.audio.count * 10)
     }
 }
+
+final class RTMPTests: XCTestCase {
+    func testAMFRoundTrip() {
+        let values: [AMF] = [.string("connect"), .number(1), .object([("app", .string("live")), ("n", .number(2.5)),
+                             ("list", .array([.string("avc1")]))]), .null, .bool(true), .ecma([("a", .undefined)])]
+        XCTAssertEqual(AMF.all(AMF.command(values)), values)
+    }
+
+    func testURLs() {
+        let u = RTMPURL("rtmp://live.twitch.tv/app")!
+        XCTAssertEqual(u.host, "live.twitch.tv")
+        XCTAssertEqual(u.port, 1935)
+        XCTAssertEqual(u.app, "app")
+        XCTAssertEqual(u.tcURL, "rtmp://live.twitch.tv/app")
+        let s = RTMPURL("rtmps://a.rtmp.youtube.com:443/live2/")!
+        XCTAssertTrue(s.tls)
+        XCTAssertEqual(s.app, "live2")
+        XCTAssertNil(RTMPURL("http://x"))
+        XCTAssertNil(RTMPURL("rtmp:///app"))
+    }
+
+    func testChunkingRoundTrips() {
+        let payload = (0..<10_000).map { UInt8($0 % 251) }
+        let bytes = RTMPChunk.message(csid: 6, type: 9, streamID: 1, ts: 0x1234567, payload: payload, chunkSize: 128)
+        var r = RTMPChunkReader()
+        let msgs = r.feed(Array(bytes[..<500])) + r.feed(Array(bytes[500...]))
+        XCTAssertEqual(msgs, [RTMPMessage(type: 9, streamID: 1, payload: payload)])
+    }
+
+    func testFLVBodies() {
+        XCTAssertEqual(FLV.video(key: true, data: [9]), [0x17, 1, 0, 0, 0, 9])
+        XCTAssertEqual(FLV.audioHeader(), [0xAF, 0, 0x11, 0x90])
+    }
+}

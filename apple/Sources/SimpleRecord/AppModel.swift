@@ -284,13 +284,57 @@ final class AppModel {
         }
     }
 
+    // MARK: Streaming
+
+    /// Where to stream (rtmp:// or rtmps://), remembered.
+    var streamURL: String = UserDefaults.standard.string(forKey: "streamURL") ?? "rtmp://live.twitch.tv/app" {
+        didSet { UserDefaults.standard.set(streamURL, forKey: "streamURL") }
+    }
+    /// The stream key, kept in the keychain for this address.
+    var streamKey: String = "" {
+        didSet { Keychain.set(streamKey, for: streamURL) }
+    }
+    var streamState: RTMPOutput.State = .stopped
+
+    func loadStreamKey() { streamKey = Keychain.get(streamURL) ?? "" }
+
+    func toggleStreaming() {
+        if session.streaming {
+            session.stopStream()
+            streamState = .stopped
+            return
+        }
+        guard !streamKey.isEmpty else { error = "Add your stream key first"; return }
+        do {
+            streamState = .connecting
+            try session.startStream(url: streamURL, key: streamKey) { [weak self] state in
+                Task { @MainActor in
+                    self?.streamState = state
+                    if case .failed(let why) = state {
+                        self?.error = "Stream stopped: \(why)"
+                        self?.session.stopStream()
+                    }
+                }
+            }
+        } catch {
+            streamState = .stopped
+            self.error = error.localizedDescription
+        }
+    }
+
     // MARK: Replay buffer
 
     /// Keep the last `replaySeconds` of what you see, ready to save.
     var replayOn = false {
         didSet {
             guard replayOn != oldValue else { return }
-            if replayOn { session.replay.seconds = replaySeconds; session.startLive() } else { session.stopLive() }
+            session.replayEnabled = replayOn
+            if replayOn {
+                session.replay.seconds = replaySeconds
+                session.startLive()
+            } else if !session.streaming {
+                session.stopLive()
+            }
         }
     }
     var replaySeconds: Double = UserDefaults.standard.object(forKey: "replaySeconds") as? Double ?? 30 {

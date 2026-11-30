@@ -92,7 +92,7 @@ public final class LiveSession: @unchecked Sendable {
         screen.onAudio = { [weak self] sb, kind in
             self?.levels.update(sb, kind: kind)
             self?.recorder?.audio(sb, kind: kind)
-            if self?.liveRunning == true { self?.replay.audio(sb, kind: kind) }
+            if self?.liveRunning == true { self?.liveAudioIn(sb, kind: kind) }
         }
     }
 
@@ -219,6 +219,51 @@ public final class LiveSession: @unchecked Sendable {
     private var liveBusy = false
     private var liveOn = false
     public private(set) var liveRunning = false
+    /// Keep the replay buffer filled while live outputs run.
+    public var replayEnabled = false {
+        didSet { if !replayEnabled { replay.clear() } }
+    }
+    private let outputLock = NSLock()
+    private var stream: RTMPOutput?
+    private var liveAudio: LiveAudio?
+
+    /// Starts streaming to `url` with `key`; `onState` reports how it goes
+    /// (on any thread).
+    @MainActor
+    public func startStream(url: String, key: String, bitrate: Int = 6_000_000,
+                            onState: @escaping @Sendable (RTMPOutput.State) -> Void) throws {
+        guard let out = RTMPOutput(url: url, key: key) else { throw EngineError("Not an rtmp:// or rtmps:// address") }
+        let audio = try LiveAudio()
+        audio.onPacket = { [weak out] p in out?.audio(p) }
+        out.onState = onState
+        outputLock.withLock { stream = out; liveAudio = audio }
+        out.start()
+        startLive(bitrate: bitrate)
+    }
+
+    @MainActor
+    public func stopStream() {
+        let out = outputLock.withLock { () -> RTMPOutput? in
+            let s = stream
+            stream = nil
+            liveAudio = nil
+            return s
+        }
+        out?.stop()
+        if !replayEnabled { stopLive() }
+    }
+
+    public var streaming: Bool { outputLock.withLock { stream != nil } }
+
+    private func liveVideo(_ sb: CMSampleBuffer) {
+        if replayEnabled { replay.video(sb) }
+        outputLock.withLock { stream }?.video(sb)
+    }
+
+    private func liveAudioIn(_ sb: CMSampleBuffer, kind: ScreenCapture.AudioKind) {
+        if replayEnabled { replay.audio(sb, kind: kind) }
+        outputLock.withLock { liveAudio }?.add(sb, kind: kind)
+    }
 
     /// Starts composing the output at `fps` and encoding it for the replay
     /// buffer (and streams).
@@ -262,7 +307,7 @@ public final class LiveSession: @unchecked Sendable {
                 liveEncoder?.stop()
                 replay.clear()
                 liveEncoder = try? LiveEncoder(width: w, height: h, fps: fps, bitrate: bitrate)
-                liveEncoder?.onSample = { [weak self] sb in self?.replay.video(sb) }
+                liveEncoder?.onSample = { [weak self] sb in self?.liveVideo(sb) }
                 livePool = metal.makePool(width: w, height: h)
             }
             guard let encoder = liveEncoder, let pool = livePool else { return }
