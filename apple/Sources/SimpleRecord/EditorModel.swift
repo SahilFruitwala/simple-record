@@ -14,7 +14,7 @@ final class EditorModel {
     private(set) var project: EditProject
     let log: EventLog?
     let player = AVPlayer()
-    private let compositor = Compositor()
+    private let compositor: Compositor
     private let cursors: CursorTextures?
     private let box: ProjectRenderBox
     var undoManager: UndoManager?
@@ -33,9 +33,14 @@ final class EditorModel {
 
     init(files: ProjectFiles) throws {
         self.files = files
-        project = try files.load()
-        log = try? files.loadEvents()
-        cursors = log.map { CursorTextures(files: files, log: $0) }
+        let project = try files.load()
+        let log = try? files.loadEvents()
+        let cursors = log.map { CursorTextures(files: files, log: $0) }
+        let compositor = Compositor()
+        self.project = project
+        self.log = log
+        self.cursors = cursors
+        self.compositor = compositor
         box = ProjectRenderBox(ProjectRenderState(project: project, log: log, cursors: cursors, compositor: compositor))
         player.actionAtItemEnd = .pause
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60), queue: .main) { [weak self] t in
