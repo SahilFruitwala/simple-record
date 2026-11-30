@@ -14,8 +14,8 @@ struct EditorView: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 12) {
+                EditorHeader(model: model, settings: app.settings)
                 PlayerStage(player: model.player, aspect: model.previewAspect)
-                    .padding(.top, 8)
                 TransportBar(model: model)
                 EditTimeline(model: model)
                     .frame(height: 112)
@@ -96,6 +96,74 @@ struct PlayerLayerView: NSViewRepresentable {
     }
 
     func updateNSView(_ v: NSView, context: Context) {}
+}
+
+/// The project's name, where it's saved (every change is), and Export.
+struct EditorHeader: View {
+    let model: EditorModel
+    let settings: RecorderSettings
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.project.name).font(.headline).lineLimit(1)
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([model.files.folder])
+                } label: {
+                    Label("Saved automatically in \(model.files.folder.deletingLastPathComponent().lastPathComponent)",
+                          systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Every change is saved to \(model.files.folder.path). Click to show it in Finder.")
+            }
+            Spacer()
+            if let p = model.exportProgress {
+                ProgressView(value: p).frame(width: 120)
+                Text("Exporting \(Int(p * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+            } else {
+                if let url = model.exported {
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } label: {
+                        Label("Show \(url.pathExtension.uppercased()) in Finder", systemImage: "folder")
+                    }
+                    .buttonStyle(.bordered)
+                    .transition(.scale.combined(with: .opacity))
+                }
+                Menu {
+                    Button("Video (\(settings.codec.label), \(settings.longSide) px)") { exportVideo() }
+                    Button("GIF") { model.exportGIF() }
+                    if !model.project.captions.isEmpty {
+                        Button("Captions (.srt)") { model.exportSRT() }
+                    }
+                    Divider()
+                    SettingsLink { Text("Export Settings…") }
+                } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                } primaryAction: {
+                    exportVideo()
+                }
+                .menuStyle(.button)
+                .buttonStyle(.borderedProminent)
+                .fixedSize()
+                .help("Export the video (⌘E). The arrow has GIF and captions.")
+            }
+        }
+        .controlSize(.regular)
+        // Clear of the window's traffic lights.
+        .padding(.leading, 64)
+        .padding(.trailing, 4)
+        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: model.exportProgress == nil)
+        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: model.exported)
+    }
+
+    private func exportVideo() {
+        model.export(.init(longSide: settings.longSide, fps: settings.fps, codec: settings.codec,
+                           container: settings.container))
+    }
 }
 
 struct TransportBar: View {
