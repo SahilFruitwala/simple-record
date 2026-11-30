@@ -1,0 +1,285 @@
+import SimpleRecordKit
+import SwiftUI
+
+/// The controls for a `Look`: scene, frame, camera, background, pointer and
+/// motion. The recording window and the editor both use it, each bound to
+/// its own look.
+struct LookInspector: View {
+    @Binding var look: Look
+    var hasCamera: Bool
+    var cameras: [DeviceInfoItem] = []
+    @Binding var cameraID: String?
+    /// The canvas can't change mid-recording.
+    var lockCanvas = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            InspectorSection("Layout") { SceneGallery(look: $look) }
+            InspectorSection("Frame") { CanvasPicker(look: $look).disabled(lockCanvas) }
+            if hasCamera && look.scene.usesCamera {
+                InspectorSection("Camera") { CameraControls(pip: $look.pip, hasPip: look.scene.hasPip, cameras: cameras, cameraID: $cameraID) }
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+            InspectorSection("Style") { StyleControls(background: $look.background, scene: look.scene) }
+            InspectorSection("Pointer") { CursorControls(cursor: $look.cursor) }
+            InspectorSection("Motion") {
+                LabeledSlider(title: "Motion blur", value: $look.shutterAngle, range: 0...360, format: .degrees)
+                    .controlSize(.small)
+            }
+        }
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: look.scene)
+    }
+}
+
+struct DeviceInfoItem: Identifiable, Hashable {
+    var id: String
+    var name: String
+}
+
+struct InspectorSection<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title.uppercased())
+                .font(.system(size: 10.5, weight: .semibold))
+                .tracking(0.8)
+                .foregroundStyle(.secondary)
+            content
+        }
+    }
+}
+
+/// The layouts as miniatures drawn from their real geometry; the selection
+/// glides between them.
+struct SceneGallery: View {
+    @Binding var look: Look
+    @Namespace private var selection
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 8)], spacing: 8) {
+            ForEach(SceneTemplate.allCases) { scene in
+                let selected = look.scene == scene
+                Button {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { look.choose(scene) }
+                } label: {
+                    VStack(spacing: 6) {
+                        SceneMiniature(scene: scene, look: look).frame(height: 44)
+                        Text(scene.label)
+                            .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .padding(6)
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.18))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1.5))
+                                .matchedGeometryEffect(id: "selection", in: selection)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(scene.summary)
+            }
+        }
+    }
+}
+
+/// A layout drawn small with SwiftUI shapes from the layout engine.
+struct SceneMiniature: View {
+    let scene: SceneTemplate
+    let look: Look
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = fit(scene.suggestedCanvas?.aspect ?? 16.0 / 10.0, geo.size)
+            let frame = miniFrame(size)
+            ZStack(alignment: .topLeading) {
+                LinearGradient(colors: [Color(look.background.top), Color(look.background.bottom)],
+                               startPoint: .top, endPoint: .bottom)
+                ForEach(Array(frame.layers.enumerated()), id: \.offset) { _, layer in
+                    let r = layer.rect
+                    RoundedRectangle(cornerRadius: max(layer.style.radius(r.w, r.h), layer.style.shape == .rect ? 0 : 1.5),
+                                     style: .continuous)
+                        .fill(layer.content == .screen ? AnyShapeStyle(Color.white.opacity(0.85).gradient)
+                                                       : AnyShapeStyle(Color.accentColor.gradient))
+                        .frame(width: r.w, height: r.h)
+                        .offset(x: r.x, y: r.y)
+                        .shadow(color: .black.opacity(0.3 * layer.style.shadow), radius: 1.5, y: 0.5)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+
+    private func miniFrame(_ size: CGSize) -> Frame {
+        var l = look
+        l.scene = scene
+        return l.frame(w: size.width, h: size.height, screenAspect: 16.0 / 10.0, camAspect: 16.0 / 9.0, hasCamera: true)
+    }
+
+    private func fit(_ a: Double, _ s: CGSize) -> CGSize {
+        s.width / s.height > a ? CGSize(width: s.height * a, height: s.height) : CGSize(width: s.width, height: s.width / a)
+    }
+}
+
+struct CanvasPicker: View {
+    @Binding var look: Look
+
+    var body: some View {
+        Picker("Frame", selection: Binding(get: { look.canvas }, set: { c in
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { look.choose(c) }
+        })) {
+            ForEach(Canvas.allCases) { Text($0.label).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+}
+
+struct CameraControls: View {
+    @Binding var pip: PipSpec
+    var hasPip: Bool
+    var cameras: [DeviceInfoItem]
+    @Binding var cameraID: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if cameras.count > 1 {
+                Picker("Camera", selection: $cameraID) {
+                    Text("Default").tag(String?.none)
+                    ForEach(cameras) { Text($0.name).tag(Optional($0.id)) }
+                }
+            }
+            if hasPip {
+                HStack(spacing: 6) {
+                    ForEach(LayerShape.picker) { shape in
+                        let on = pip.shape == shape
+                        Button {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { pip.shape = shape }
+                        } label: {
+                            Image(systemName: shape.symbol)
+                                .font(.system(size: 14))
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                                .background(on ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.05),
+                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help(shape.label)
+                    }
+                }
+                LabeledSlider(title: "Size", value: $pip.size, range: 0.1...0.5, format: .percent)
+                if pip.shape.usesRoundness {
+                    LabeledSlider(title: "Roundness", value: $pip.roundness, range: 0...1, format: .percent)
+                }
+                LabeledSlider(title: "Border", value: $pip.border, range: 0...16, format: .pixels)
+                LabeledSlider(title: "Shadow", value: $pip.shadow, range: 0...1, format: .percent)
+            }
+            Toggle("Mirror", isOn: $pip.mirror)
+        }
+        .controlSize(.small)
+    }
+}
+
+struct StyleControls: View {
+    @Binding var background: Background
+    var scene: SceneTemplate
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 30), spacing: 8)], spacing: 8) {
+                ForEach(Background.presets.indices, id: \.self) { i in
+                    let (name, preset) = Background.presets[i]
+                    let on = background.top == preset.top && background.bottom == preset.bottom && background.imagePath == nil
+                    Button {
+                        withAnimation(.smooth) {
+                            background.top = preset.top
+                            background.bottom = preset.bottom
+                            background.imagePath = nil
+                        }
+                    } label: {
+                        Circle()
+                            .fill(LinearGradient(colors: [Color(preset.top), Color(preset.bottom)], startPoint: .top, endPoint: .bottom))
+                            .frame(width: 26, height: 26)
+                            .overlay(Circle().strokeBorder(.white.opacity(on ? 0.95 : 0.15), lineWidth: on ? 2 : 1))
+                            .scaleEffect(on ? 1.1 : 1)
+                    }
+                    .buttonStyle(.plain)
+                    .help(name)
+                }
+            }
+            if scene == .screen || scene == .screenCam {
+                LabeledSlider(title: "Padding", value: $background.inset, range: 0...0.15, format: .percent)
+            }
+            LabeledSlider(title: "Corners", value: $background.corner, range: 0...0.06, format: .percent)
+            LabeledSlider(title: "Shadow", value: $background.shadow, range: 0...1, format: .percent)
+        }
+        .controlSize(.small)
+    }
+}
+
+struct CursorControls: View {
+    @Binding var cursor: CursorStyle
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Show pointer", isOn: $cursor.visible)
+            if cursor.visible {
+                LabeledSlider(title: "Size", value: $cursor.size, range: 0.5...3, format: .times)
+                LabeledSlider(title: "Smoothing", value: $cursor.smoothing, range: 0...1, format: .percent)
+                Toggle("Click ripples", isOn: $cursor.clickRipple)
+                Toggle("Hide when idle", isOn: $cursor.hideWhenIdle)
+            }
+        }
+        .controlSize(.small)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: cursor.visible)
+    }
+}
+
+struct LabeledSlider: View {
+    enum Format { case percent, pixels, degrees, times }
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let format: Format
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(label).monospacedDigit().foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+            }
+            .font(.callout)
+            Slider(value: $value, in: range)
+        }
+    }
+
+    private var label: String {
+        switch format {
+        case .percent: "\(Int((value * 100).rounded()))%"
+        case .pixels: "\(Int(value.rounded())) px"
+        case .degrees: "\(Int(value.rounded()))°"
+        case .times: String(format: "%.2g×", value)
+        }
+    }
+}
+
+extension Color {
+    init(_ c: RGB) {
+        self.init(.sRGB, red: Double(c.r) / 255, green: Double(c.g) / 255, blue: Double(c.b) / 255)
+    }
+}

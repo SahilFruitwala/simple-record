@@ -1,0 +1,371 @@
+@preconcurrency import AVFoundation
+import AppKit
+import SimpleRecordEngine
+import SimpleRecordKit
+import SwiftUI
+
+/// The editor window: the edit playing (drawn by the same compositor as the
+/// export), a timeline of clips and zooms, and the inspector.
+struct EditorView: View {
+    @State var model: EditorModel
+    @Environment(\.undoManager) private var undoManager
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 12) {
+                PlayerStage(player: model.player, aspect: model.previewAspect)
+                    .padding(.top, 8)
+                TransportBar(model: model)
+                EditTimeline(model: model)
+                    .frame(height: 112)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(LinearGradient(colors: [Color(white: 0.09), Color(white: 0.05)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea())
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    SelectionInspector(model: model)
+                    LookInspector(look: model.binding(\.look, "Change Look"), hasCamera: model.project.recording.hasCamera,
+                                  cameraID: .constant(nil))
+                    ExportPanel(model: model, settings: app.settings)
+                }
+                .padding(18)
+            }
+            .scrollIndicators(.never)
+            .frame(width: 300)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .leading) { Divider().ignoresSafeArea() }
+        }
+        .overlay(alignment: .top) {
+            if let e = model.error {
+                ErrorBanner(message: e) { model.error = nil }.padding(.top, 10)
+            }
+        }
+        .navigationTitle(model.project.name)
+        .onAppear { model.undoManager = undoManager }
+        .onChange(of: undoManager) { _, m in model.undoManager = m }
+        .preferredColorScheme(.dark)
+        .focusable()
+        .onKeyPress(.space) { model.togglePlay(); return .handled }
+    }
+}
+
+/// The player in its frame's shape.
+struct PlayerStage: View {
+    let player: AVPlayer
+    let aspect: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            let a = max(aspect, 0.1)
+            let size = geo.size.width / max(geo.size.height, 1) > a
+                ? CGSize(width: geo.size.height * a, height: geo.size.height)
+                : CGSize(width: geo.size.width, height: geo.size.width / a)
+            PlayerLayerView(player: player)
+                .frame(width: size.width, height: size.height)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .animation(.spring(response: 0.5, dampingFraction: 0.86), value: aspect)
+        }
+    }
+}
+
+struct PlayerLayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspect
+        layer.backgroundColor = .black
+        v.layer = layer
+        v.wantsLayer = true
+        return v
+    }
+
+    func updateNSView(_ v: NSView, context: Context) {}
+}
+
+struct TransportBar: View {
+    let model: EditorModel
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Button { model.togglePlay() } label: {
+                Image(systemName: model.playing ? "pause.fill" : "play.fill")
+                    .contentTransition(.symbolEffect(.replace.downUp))
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 36, height: 36)
+                    .background(.white.opacity(0.08), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Play / Pause (Space)")
+
+            Text("\(clock(model.time)) / \(clock(model.duration))")
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
+
+            Spacer()
+            Button("Split", systemImage: "scissors") { model.split() }
+                .keyboardShortcut("b", modifiers: .command)
+                .help("Split the clip at the playhead (⌘B)")
+            Button("Add Zoom", systemImage: "plus.magnifyingglass") { model.addZoom() }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+            Button("Find Zooms", systemImage: "wand.and.stars") { model.findZooms() }
+                .disabled(model.log == nil)
+                .help("Zoom in on every click again")
+        }
+        .labelStyle(.titleAndIcon)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.bar, in: Capsule(style: .continuous))
+    }
+}
+
+func clock(_ s: Double) -> String {
+    let t = max(0, s)
+    let m = Int(t) / 60, sec = Int(t) % 60, cs = Int((t - t.rounded(.down)) * 10)
+    return String(format: "%d:%02d.%d", m, sec, cs)
+}
+
+/// Clips on one row and zooms on another, over the edited time; drag the
+/// playhead to scrub, drag a zoom to move it or its edges to resize it.
+struct EditTimeline: View {
+    let model: EditorModel
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let pps = w / max(model.duration, 0.1)
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.white.opacity(0.04))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.07)))
+
+                // Clips.
+                ForEach(clipSpans(), id: \.clip.id) { span in
+                    ClipBar(clip: span.clip, selected: model.selectedClip == span.clip.id)
+                        .frame(width: max(4, span.duration * pps - 3), height: 38)
+                        .offset(x: span.start * pps + 1.5, y: 10)
+                        .onTapGesture { withAnimation(.snappy) { model.selectedClip = span.clip.id; model.selectedZoom = nil } }
+                        .contextMenu {
+                            Button("Delete Clip", role: .destructive) { model.removeClip(span.clip.id) }
+                                .disabled(model.project.clips.count < 2)
+                        }
+                }
+
+                // Zooms, placed where their recording time lands in the edit.
+                ForEach(model.project.zooms) { z in
+                    if let a = model.project.outputTime(at: z.start) {
+                        let b = model.project.outputTime(at: z.end) ?? (a + z.duration)
+                        ZoomBar(model: model, zoom: z, pps: pps)
+                            .frame(width: max(10, (b - a) * pps), height: 30)
+                            .offset(x: a * pps, y: 56)
+                            .transition(.scale(scale: 0.7).combined(with: .opacity))
+                    }
+                }
+
+                Playhead()
+                    .frame(height: geo.size.height)
+                    .offset(x: model.time * pps - 1)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                model.seek(Double(v.location.x) / pps)
+            })
+            .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.project.zooms)
+            .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.project.clips)
+        }
+    }
+
+    private struct Span { var clip: Clip; var start: Double; var duration: Double }
+
+    private func clipSpans() -> [Span] {
+        var at = 0.0
+        return model.project.clips.map { c in
+            defer { at += c.duration }
+            return Span(clip: c, start: at, duration: c.duration)
+        }
+    }
+}
+
+struct ClipBar: View {
+    let clip: Clip
+    let selected: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(LinearGradient(colors: [Color(white: 0.32), Color(white: 0.22)], startPoint: .top, endPoint: .bottom))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor : .white.opacity(0.08), lineWidth: selected ? 2 : 1))
+            .overlay(alignment: .leading) {
+                if abs(clip.speed - 1) > 0.001 {
+                    Label(String(format: "%.3g×", clip.speed), systemImage: "speedometer")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.leading, 8)
+                }
+            }
+    }
+}
+
+struct ZoomBar: View {
+    let model: EditorModel
+    let zoom: ZoomSegment
+    let pps: Double
+    @State private var drag: (start: Double, end: Double)?
+    @State private var hover = false
+
+    var body: some View {
+        let selected = model.selectedZoom == zoom.id
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(LinearGradient(colors: [Color.accentColor.opacity(0.95), Color.accentColor.opacity(0.6)],
+                                 startPoint: .top, endPoint: .bottom))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(.white.opacity(selected ? 0.9 : 0), lineWidth: 1.5))
+            .overlay(alignment: .leading) {
+                Label(String(format: "%.2g×", zoom.level), systemImage: zoom.followsCursor ? "cursorarrow.motionlines" : "plus.magnifyingglass")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.leading, 7)
+                    .lineLimit(1)
+            }
+            .overlay(alignment: .leading) { handle(edge: .leading) }
+            .overlay(alignment: .trailing) { handle(edge: .trailing) }
+            .scaleEffect(drag != nil ? 1.03 : 1)
+            .shadow(color: .black.opacity(drag != nil ? 0.4 : 0.15), radius: drag != nil ? 8 : 2, y: 2)
+            .onHover { h in withAnimation(.snappy) { hover = h } }
+            .onTapGesture { withAnimation(.snappy) { model.selectedZoom = zoom.id; model.selectedClip = nil } }
+            .gesture(move)
+            .contextMenu {
+                Button("Remove Zoom", role: .destructive) { model.removeZoom(zoom.id) }
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.75), value: drag == nil)
+    }
+
+    /// Edge handles resize the zoom.
+    private func handle(edge: HorizontalEdge) -> some View {
+        Rectangle()
+            .fill(.white.opacity(hover ? 0.5 : 0))
+            .frame(width: 5)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle().inset(by: -4))
+            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+            .gesture(DragGesture().onChanged { v in
+                if drag == nil { drag = (zoom.start, zoom.end) }
+                let d = Double(v.translation.width) / pps
+                model.updateZoom(zoom.id, name: "Resize Zoom") { z in
+                    if edge == .leading { z.start = min(drag!.start + d, z.end - 0.3).clamped(0, .infinity) }
+                    else { z.end = max(drag!.end + d, z.start + 0.3) }
+                }
+            }.onEnded { _ in drag = nil })
+    }
+
+    private var move: some Gesture {
+        DragGesture(minimumDistance: 3).onChanged { v in
+            if drag == nil { drag = (zoom.start, zoom.end) }
+            let d = Double(v.translation.width) / pps
+            let len = drag!.end - drag!.start
+            let start = (drag!.start + d).clamped(0, max(0, model.project.recording.duration - len))
+            model.updateZoom(zoom.id, name: "Move Zoom") { z in
+                let shift = start - z.start
+                z.start = start
+                z.end = start + len
+                for i in z.focus.indices where z.focus[i].t > 0 { z.focus[i].t += shift }
+            }
+        }.onEnded { _ in drag = nil }
+    }
+}
+
+struct Playhead: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            Circle().fill(Color.red).frame(width: 9, height: 9)
+            Rectangle().fill(Color.red).frame(width: 2)
+        }
+        .offset(x: -3.5)
+    }
+}
+
+/// Settings of the selected zoom or clip.
+struct SelectionInspector: View {
+    let model: EditorModel
+
+    var body: some View {
+        if let id = model.selectedZoom, let z = model.project.zooms.first(where: { $0.id == id }) {
+            InspectorSection("Zoom") {
+                LabeledSlider(title: "Zoom", value: Binding(get: { z.level }, set: { v in
+                    model.updateZoom(id, name: "Zoom Level") { $0.level = v }
+                }), range: SmartZoom.levels, format: .times)
+                Toggle("Follow the pointer", isOn: Binding(get: { z.followsCursor }, set: { v in
+                    model.updateZoom(id, name: "Follow Pointer") { $0.followsCursor = v }
+                }))
+                HStack {
+                    Button("Apply Level to All") { model.edit("Zoom Level") { $0.setZoomLevel(z.level) } }
+                    Spacer()
+                    Button("Remove", role: .destructive) { model.removeZoom(id) }
+                }
+            }
+            .controlSize(.small)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        } else if let id = model.selectedClip, let c = model.project.clips.first(where: { $0.id == id }) {
+            InspectorSection("Clip") {
+                Picker("Speed", selection: Binding(get: { c.speed }, set: { v in
+                    model.edit("Clip Speed") { $0.setSpeed(v, for: id) }
+                })) {
+                    ForEach([0.5, 1, 1.5, 2, 4, 8, 16], id: \.self) { Text(String(format: "%.3g×", $0)).tag($0) }
+                }
+                HStack {
+                    Text("\(clock(c.duration)) long").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Delete", role: .destructive) { model.removeClip(id) }
+                        .disabled(model.project.clips.count < 2)
+                }
+            }
+            .controlSize(.small)
+        }
+    }
+}
+
+struct ExportPanel: View {
+    let model: EditorModel
+    let settings: RecorderSettings
+
+    var body: some View {
+        InspectorSection("Export") {
+            VStack(alignment: .leading, spacing: 10) {
+                if let p = model.exportProgress {
+                    ProgressView(value: p)
+                    Text("Exporting… \(Int(p * 100))%").font(.caption).foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
+                } else {
+                    Button {
+                        model.export(.init(longSide: settings.longSide, fps: settings.fps, codec: settings.codec,
+                                           container: settings.container))
+                    } label: {
+                        Label("Export Video", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .keyboardShortcut("e", modifiers: .command)
+                    Text("\(settings.longSide) px · \(settings.fps) fps · \(settings.codec.label) — change in Settings")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let url = model.exported {
+                    Button("Show \(url.lastPathComponent) in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
+                    .buttonStyle(.link)
+                    .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: model.exportProgress == nil)
+        }
+    }
+}

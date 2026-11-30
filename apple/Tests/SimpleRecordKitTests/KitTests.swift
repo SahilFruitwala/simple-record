@@ -144,3 +144,81 @@ final class SmartZoomTests: XCTestCase {
         XCTAssertGreaterThan(path[170].magnification, 2.8)
     }
 }
+
+final class EditProjectTests: XCTestCase {
+    func project(_ duration: Double = 10) -> EditProject {
+        EditProject(name: "t", recording: RecordingInfo(fps: 60, duration: duration, screenWidth: 3024, screenHeight: 1964),
+                    look: Look())
+    }
+
+    func testSplitSpeedAndTimeMapping() {
+        var p = project()
+        p.split(at: 4)
+        XCTAssertEqual(p.clips.count, 2)
+        p.setSpeed(2, for: p.clips[1].id)
+        XCTAssertEqual(p.duration, 4 + 3, accuracy: 1e-9)
+        XCTAssertEqual(p.sourceTime(at: 2), 2, accuracy: 1e-9)
+        XCTAssertEqual(p.sourceTime(at: 5), 6, accuracy: 1e-9)
+        XCTAssertEqual(p.outputTime(at: 6)!, 5, accuracy: 1e-9)
+        p.removeClip(p.clips[0].id)
+        XCTAssertEqual(p.duration, 3, accuracy: 1e-9)
+        XCTAssertNil(p.outputTime(at: 1))
+        p.removeClip(p.clips[0].id)
+        XCTAssertEqual(p.clips.count, 1, "the last clip stays")
+    }
+
+    func testRoundTripsThroughJSON() throws {
+        var p = project()
+        p.zooms = [ZoomSegment(start: 1, end: 3, level: 2, focus: [Focus(t: 0, x: 0.3, y: 0.4)], followsCursor: true)]
+        let q = try JSONDecoder().decode(EditProject.self, from: JSONEncoder().encode(p))
+        XCTAssertEqual(q.zooms[0].followsCursor, true)
+        XCTAssertEqual(q.clips, p.clips)
+        XCTAssertEqual(q.look, p.look)
+    }
+}
+
+final class TrackTests: XCTestCase {
+    func testSampledTrackBlends() {
+        let t = SampledTrack<Double>(duration: 1, rate: 10) { t, _ in t * 2 }
+        XCTAssertEqual(t.value(at: 0.55), 1.1, accuracy: 1e-9)
+        XCTAssertEqual(t.value(at: 5), 2, accuracy: 1e-9)
+        XCTAssertEqual(t.value(at: -1), 0, accuracy: 1e-9)
+    }
+
+    func log() -> EventLog {
+        var frames: [CursorSample] = []
+        for i in 0..<120 {
+            let t = Double(i) / 60
+            frames.append(CursorSample(t: t, x: i < 60 ? 0.2 : 0.8, y: 0.5, click: i == 70))
+        }
+        return EventLog(fps: 60, width: 3024, height: 1964, pointsWide: 1512, frames: frames,
+                        cursors: [CursorImage(file: "0.png", width: 20, height: 28, hotX: 0.2, hotY: 0.1)])
+    }
+
+    func testCursorIsSmoothedAndRipples() {
+        var style = CursorStyle()
+        style.smoothing = 0.8
+        let c = CursorTrack(log: log(), style: style)
+        let mid = c.position.value(at: 1.05).x
+        XCTAssertGreaterThan(mid, 0.2)
+        XCTAssertLessThan(mid, 0.8, "a jump is eased, not instant")
+        XCTAssertEqual(c.ripples(at: 70.0 / 60 + 0.1).count, 1)
+        XCTAssertTrue(c.ripples(at: 0.5).isEmpty)
+    }
+
+    func testDescribedFrameHasCursorOverScreen() {
+        var p = EditProject(name: "t", recording: RecordingInfo(fps: 60, duration: 2, screenWidth: 3024, screenHeight: 1964),
+                            look: Look())
+        p.look.scene = .screen
+        p.zooms = [ZoomSegment(start: 0, end: 2, level: 2, focus: [Focus(t: 0, x: 0.2, y: 0.5)])]
+        let motion = ProjectMotion(project: p, log: log())
+        let snap = FrameDescriber.describe(p, motion: motion, at: 0.9, shutter: 1.0 / 120, width: 1920, height: 1247)
+        XCTAssertEqual(snap.layers.first?.placed.content, .screen)
+        XCTAssertTrue(snap.layers.contains { if case .cursor = $0.placed.content { return true }; return false })
+        XCTAssertGreaterThan(snap.zoomClose.magnification, 1.5)
+        // Pointer at x 0.2 sits near the middle of a 2x view centered on 0.25.
+        let cursor = snap.layers.first { if case .cursor = $0.placed.content { return true }; return false }!
+        XCTAssertGreaterThan(cursor.rectClose.x, 0)
+        XCTAssertLessThan(cursor.rectClose.x, 1920)
+    }
+}

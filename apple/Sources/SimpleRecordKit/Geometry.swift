@@ -123,3 +123,28 @@ public func evenSize(aspect: Double, longSide: Int) -> (Int, Int) {
     h = (h / 2).rounded() * 2
     return (max(2, Int(w)), max(2, Int(h)))
 }
+
+/// A point, usually 0-1 of a picture from its top left.
+public struct Point: Codable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+    public init(_ x: Double, _ y: Double) { self.x = x; self.y = y }
+    public static let center = Point(0.5, 0.5)
+}
+
+/// Values a sampled track can blend between.
+public protocol Interpolatable {
+    static func lerp(_ a: Self, _ b: Self, _ t: Double) -> Self
+}
+
+extension Double: Interpolatable {
+    public static func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
+}
+
+extension Point: Interpolatable {
+    public static func lerp(_ a: Point, _ b: Point, _ t: Double) -> Point {
+        Point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+    }
+}
+
+extension Rect: Interpolatable {}

@@ -176,10 +176,10 @@ struct OutputBadge: View {
 
     var body: some View {
         let s = model.settings
-        Text("\(model.status.outputWidth)×\(model.status.outputHeight) · \(s.fps) fps · \(s.codec.label)")
+        Text("\(s.fps) fps · \(s.look.scene.label) · \(s.look.canvas.label)")
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
             .contentTransition(.numericText())
-            .animation(.snappy, value: model.status.outputWidth)
+            .animation(.snappy, value: s.look.scene)
     }
 }

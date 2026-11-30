@@ -172,18 +172,19 @@ public struct Style: Codable, Hashable, Sendable {
     /// Border width in pixels at 1080p (scaled with the output height).
     public var border: Double = 0
     public var borderColor: RGB = .white
-    public var shadow: Bool = false
+    /// Drop shadow strength, 0 (none) to 1.
+    public var shadow: Double = 0
 
     public init(shape: LayerShape = .rect, roundness: Double = 0, border: Double = 0,
-                borderColor: RGB = .white, shadow: Bool = false) {
+                borderColor: RGB = .white, shadow: Double = 0) {
         self.shape = shape; self.roundness = roundness; self.border = border
         self.borderColor = borderColor; self.shadow = shadow
     }
 
     /// Rounded corners of `radius` pixels on a `w`x`h` box, with a shadow.
-    public static func rounded(_ radius: Double, _ w: Double, _ h: Double) -> Style {
+    public static func rounded(_ radius: Double, _ w: Double, _ h: Double, shadow: Double = 0.6) -> Style {
         let half = max(min(w, h) / 2, 1)
-        return Style(shape: .rounded, roundness: (radius / half).clamped(0, 1), shadow: true)
+        return Style(shape: .rounded, roundness: (radius / half).clamped(0, 1), shadow: shadow)
     }
 
     /// Corner radius in pixels on a `w`x`h` box.
@@ -206,7 +207,7 @@ public struct PipSpec: Codable, Hashable, Sendable {
     public var roundness: Double = 0.35
     public var border: Double = 0
     public var borderColor: RGB = .white
-    public var shadow: Bool = true
+    public var shadow: Double = 0.6
     public var mirror: Bool = true
 
     public init() {}
@@ -261,6 +262,10 @@ public struct PipSpec: Codable, Hashable, Sendable {
 public struct Background: Codable, Hashable, Sendable {
     public var top: RGB
     public var bottom: RGB
+    /// Corner radius of the inset screen, a share of the frame's short side.
+    public var corner: Double = 0.016
+    /// Shadow strength under the inset screen, 0-1.
+    public var shadow: Double = 0.6
     /// Inset of the screen (a share of the shorter side) in Screen and
     /// Screen + Camera; 0 puts it edge to edge.
     public var inset: Double = 0
@@ -299,6 +304,10 @@ public enum Content: Codable, Hashable, Sendable {
     case color(RGB)
     case image(path: String)
     case text(String, color: RGB)
+    /// The pointer, drawn from the recorded cursor images (by index).
+    case cursor(Int)
+    /// A ring around a click.
+    case ripple
 
     public var isCamera: Bool { self == .camera }
 }
@@ -324,6 +333,22 @@ public struct Placed: Hashable, Sendable {
                 mirror: Bool = false, opacity: Double = 1) {
         self.key = key; self.content = content; self.rect = rect; self.fit = fit
         self.style = style; self.mirror = mirror; self.opacity = opacity
+    }
+}
+
+extension Placed {
+    /// The source covers its box (cropped) rather than fitting inside it.
+    public var covers: Bool { fit == .cover || style.shape.isSquare }
+
+    /// Where a source of `sourceAspect` is drawn when the layer is at `r`:
+    /// the box itself, or the part of it the source fits in.
+    public func drawnRect(_ r: Rect, sourceAspect: Double) -> Rect {
+        covers || sameAspect(sourceAspect, r.aspect) ? r : contain(sourceAspect, r)
+    }
+
+    /// The part of the source (0-1) shown when the layer is at `r`.
+    public func sourceCrop(_ r: Rect, sourceAspect: Double) -> Rect {
+        covers ? coverCrop(sourceAspect: sourceAspect, boxAspect: r.aspect) : Rect(x: 0, y: 0, w: 1, h: 1)
     }
 }
 
@@ -360,7 +385,9 @@ extension SceneTemplate {
         let (w, h) = (env.w, env.h)
         let mn = min(w, h)
         let m = (mn * 0.035).rounded()
-        let radius = (mn * 0.016).rounded()
+        let radius = (mn * env.background.corner.clamped(0, 0.1)).rounded()
+        let shadow = env.background.shadow.clamped(0, 1)
+        func rounded(_ r: Rect) -> Style { .rounded(radius, r.w, r.h, shadow: shadow) }
         let pip = env.pip
         let sa = max(env.screenAspect, 0.01)
         let full = Rect(x: 0, y: 0, w: w, h: h)
@@ -372,7 +399,7 @@ extension SceneTemplate {
             Placed(key: "camera", content: .camera, rect: r, fit: fit, style: s, mirror: pip.mirror)
         }
         func camStyle(_ r: Rect) -> Style {
-            var s = Style.rounded(radius, r.w, r.h)
+            var s = rounded(r)
             s.border = pip.border
             s.borderColor = pip.borderColor
             return s
@@ -384,7 +411,7 @@ extension SceneTemplate {
             let i = (mn * env.background.inset.clamped(0, 0.25)).rounded()
             if i < 1 { return screen(full, Style()) }
             let r = contain(sa, Rect(x: i, y: i, w: w - 2 * i, h: h - 2 * i))
-            return screen(r, .rounded(radius, r.w, r.h))
+            return screen(r, rounded(r))
         }
 
         let layers: [Placed]
@@ -398,11 +425,11 @@ extension SceneTemplate {
         case .presenter:
             let inset = (m * 1.5).rounded()
             let r = contain(sa, Rect(x: inset, y: inset, w: w - 2 * inset, h: h - 2 * inset))
-            layers = [screen(r, .rounded(radius, r.w, r.h)), overlay()]
+            layers = [screen(r, rounded(r)), overlay()]
         case .sideBySide, .camScreen, .vertical:
             var (s, c) = sideBySideBoxes(w: w, h: h, m: m, sa: sa, vertical: self == .vertical)
             if self == .camScreen { (s, c) = swapPlaces(s, c) }
-            layers = [screen(s, .rounded(radius, s.w, s.h)), cam(c, .cover, camStyle(c))]
+            layers = [screen(s, rounded(s)), cam(c, .cover, camStyle(c))]
         case .split:
             let half: (Rect, Rect)
             if w >= h {
@@ -417,7 +444,7 @@ extension SceneTemplate {
             let bw = (w * (w >= h ? 0.42 : 0.8)).rounded()
             var r = contain(sa, Rect(x: w - m - bw, y: m, w: bw, h: h * 0.5))
             r = Rect(x: w - m - r.w, y: m, w: r.w, h: r.h)
-            var style = Style.rounded(radius, r.w, r.h)
+            var style = rounded(r)
             style.border = pip.border
             style.borderColor = pip.borderColor
             layers = [cam(full, .cover, Style()), screen(r, style)]

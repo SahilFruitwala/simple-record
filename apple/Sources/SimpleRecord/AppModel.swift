@@ -5,73 +5,71 @@ import SimpleRecordEngine
 import SimpleRecordKit
 import SwiftUI
 
-/// The app's state. The engine does the work; this keeps what the views
-/// show and sends every change on to it.
+/// The recording side of the app: settings, sources, the live preview and
+/// recording. Finished recordings open in the editor (`EditorModel`).
 @MainActor
 @Observable
 final class AppModel {
-    let engine = RecordingEngine()
+    let session = LiveSession()
 
     var settings: RecorderSettings {
         didSet {
             guard settings != oldValue else { return }
             save()
-            let sourcesChanged = settings.displayID != oldValue.displayID || settings.fps != oldValue.fps
-                || settings.showCursor != oldValue.showCursor || settings.systemAudio != oldValue.systemAudio
-                || settings.microphone != oldValue.microphone || settings.microphoneID != oldValue.microphoneID
-            if sourcesChanged && !status.recording {
+            if sourcesChanged(from: oldValue) && !status.recording {
                 Task { await restartSources() }
             } else {
-                engine.apply(settings, dragging: draggingCamera)
+                if settings.camera != oldValue.camera || settings.cameraID != oldValue.cameraID
+                    || settings.look.scene != oldValue.look.scene {
+                    try? session.updateCamera(settings)
+                }
+                session.show(settings, dragging: draggingCamera)
             }
         }
     }
 
-    var status = EngineStatus()
+    var status = LiveStatus()
     var displays: [DisplayInfo] = []
-    var cameras: [DeviceInfo] = []
-    var microphones: [DeviceInfo] = []
+    var cameras: [DeviceInfoItem] = []
+    var microphones: [DeviceInfoItem] = []
     var error: String?
     var screenAccess = CGPreflightScreenCaptureAccess()
-    var lastRecording: RecordingResult?
-    var editing: RecordingResult?
-    var draggingCamera = false
     var sourcesRunning = false
+    var draggingCamera = false
+    /// Opens a project in the editor (set by the app).
+    var openProject: ((URL) -> Void)?
+    var lastProject: URL?
+    private var statusTimer: Timer?
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: "settings"),
+        if let data = UserDefaults.standard.data(forKey: "settings.v2"),
            let s = try? JSONDecoder().decode(RecorderSettings.self, from: data) {
             settings = s.normalized
         } else {
             settings = RecorderSettings()
         }
-        engine.onStatus = { [weak self] s in self?.status = s }
-        engine.onError = { [weak self] e in self?.error = e }
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(settings) {
-            UserDefaults.standard.set(data, forKey: "settings")
-        }
+        if let data = try? JSONEncoder().encode(settings) { UserDefaults.standard.set(data, forKey: "settings.v2") }
     }
 
-    var outputAspect: Double {
-        guard status.outputWidth > 0, status.outputHeight > 0 else {
-            if let a = settings.canvas.aspect { return a }
-            if let d = displays.first(where: { $0.id == settings.displayID }) ?? displays.first {
-                return Double(d.width) / Double(d.height)
-            }
-            return 16.0 / 10.0
-        }
-        return Double(status.outputWidth) / Double(status.outputHeight)
+    private func sourcesChanged(from o: RecorderSettings) -> Bool {
+        settings.displayID != o.displayID || settings.fps != o.fps || settings.systemAudio != o.systemAudio
+            || settings.microphone != o.microphone || settings.microphoneID != o.microphoneID
+    }
+
+    var previewAspect: Double {
+        status.previewHeight > 0 ? Double(status.previewWidth) / Double(status.previewHeight) : 16.0 / 10.0
     }
 
     // MARK: Sources
 
     func launch() async {
-        cameras = CameraCapture.cameras()
-        microphones = CameraCapture.microphones()
+        cameras = CameraCapture.cameras().map { DeviceInfoItem(id: $0.id, name: $0.name) }
+        microphones = CameraCapture.microphones().map { DeviceInfoItem(id: $0.id, name: $0.name) }
         screenAccess = CGPreflightScreenCaptureAccess()
+        startStatusTimer()
         guard screenAccess else { return }
         await restartSources()
     }
@@ -79,12 +77,9 @@ final class AppModel {
     func restartSources() async {
         do {
             displays = try await ScreenCapture.displays()
-            try await engine.startSources(settings)
+            try await session.startSources(settings)
             sourcesRunning = true
             error = nil
-            let (w, h) = engine.outputSize
-            status.outputWidth = w
-            status.outputHeight = h
         } catch {
             sourcesRunning = false
             self.error = error.localizedDescription
@@ -92,44 +87,44 @@ final class AppModel {
     }
 
     func requestScreenAccess() {
-        if !CGRequestScreenCaptureAccess() {
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+        if !CGRequestScreenCaptureAccess(),
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
         }
         screenAccess = CGPreflightScreenCaptureAccess()
         if screenAccess { Task { await restartSources() } }
     }
 
-    // MARK: Scene
-
-    func choose(_ scene: SceneTemplate) {
-        var s = settings
-        s.scene = scene
-        if !s.canvasChosen { s.canvas = scene.suggestedCanvas ?? .source }
-        if scene.usesCamera { s.camera = true }
-        settings = s
+    /// Polls the session for the timer and preview size (cheap; 10 Hz).
+    private func startStatusTimer() {
+        statusTimer?.invalidate()
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let s = self.session.status
+                if s != self.status { self.status = s }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        statusTimer = t
     }
 
-    func choose(_ canvas: Canvas) {
-        var s = settings
-        s.canvas = canvas
-        s.canvasChosen = canvas != (s.scene.suggestedCanvas ?? .source)
-        settings = s
-    }
+    // MARK: Camera bubble
 
     /// The camera bubble follows a drag (fractions of the frame).
     func dragCamera(to point: CGPoint) {
         draggingCamera = true
-        settings.pip.place = .at(x: Double(point.x).clamped(0, 1), y: Double(point.y).clamped(0, 1))
+        settings.look.pip.place = .at(x: Double(point.x).clamped(0, 1), y: Double(point.y).clamped(0, 1))
     }
 
     /// Released near a corner, it springs there.
     func endCameraDrag() {
-        let w = Double(max(status.outputWidth, 1)), h = Double(max(status.outputHeight, 1))
         draggingCamera = false
-        if let c = settings.pip.snapCorner(w: w, h: h, camAspect: 16.0 / 9.0, radius: 0.12) {
-            settings.pip.place = .corner(c)
+        let (w, h) = (Double(max(status.previewWidth, 1)), Double(max(status.previewHeight, 1)))
+        if let c = settings.look.pip.snapCorner(w: w, h: h, camAspect: 16.0 / 9.0, radius: 0.12) {
+            settings.look.pip.place = .corner(c)
         } else {
-            engine.apply(settings)
+            session.show(settings)
         }
     }
 
@@ -152,11 +147,9 @@ final class AppModel {
         }
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        let folder = outputFolder
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("Recording \(f.string(from: Date())).\(settings.container.rawValue)")
         do {
-            try engine.startRecording(to: url)
+            try FileManager.default.createDirectory(at: outputFolder, withIntermediateDirectories: true)
+            _ = try session.startRecording(settings, in: outputFolder, name: "Recording \(f.string(from: Date()))")
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -164,22 +157,22 @@ final class AppModel {
     }
 
     func togglePause() {
-        engine.setPaused(!status.paused)
+        session.setPaused(!status.paused)
     }
 
     func stop() {
         Task {
             do {
-                let result = try await engine.stopRecording()
-                lastRecording = result
-                if result.project != nil { editing = result }
+                let files = try await session.stopRecording(settings)
+                lastProject = files.folder
+                openProject?(files.folder)
             } catch {
                 self.error = error.localizedDescription
             }
         }
     }
 
-    func revealLastRecording() {
-        if let url = lastRecording?.url { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    func revealLastProject() {
+        if let url = lastProject { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }
 }

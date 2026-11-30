@@ -19,24 +19,53 @@ public struct CursorSample: Codable, Hashable, Sendable {
     public var click: Bool
     /// A key was pressed since the last frame.
     public var key: Bool
+    /// Which recorded cursor image was showing (index into `EventLog.cursors`).
+    public var cursor: Int
 
-    public init(t: Double, x: Double, y: Double, down: Bool = false, click: Bool = false, key: Bool = false) {
+    public init(t: Double, x: Double, y: Double, down: Bool = false, click: Bool = false, key: Bool = false,
+                cursor: Int = 0) {
         self.t = t; self.x = x; self.y = y; self.down = down; self.click = click; self.key = key
+        self.cursor = cursor
     }
+
+    public var point: Point { Point(x, y) }
 
     var inside: Bool { (0...1).contains(x) && (0...1).contains(y) }
 }
 
-/// Everything a smart-zoom recording logged, saved as `events.json`.
+/// A pointer image the recording saw.
+public struct CursorImage: Codable, Hashable, Sendable {
+    /// PNG file in the project's `cursors` folder.
+    public var file: String
+    /// Size in points.
+    public var width: Double
+    public var height: Double
+    /// The hot spot, 0-1 of the image from its top left.
+    public var hotX: Double
+    public var hotY: Double
+
+    public init(file: String, width: Double, height: Double, hotX: Double, hotY: Double) {
+        self.file = file; self.width = width; self.height = height; self.hotX = hotX; self.hotY = hotY
+    }
+}
+
+/// The pointer during a recording: one sample per frame, saved as
+/// `events.json`.
 public struct EventLog: Codable, Sendable {
-    public var version = 1
+    public var version = 2
     public var fps: Int
+    /// Size of the captured screen in pixels, and in points (pointer images
+    /// are measured in points).
     public var width: Int
     public var height: Int
+    public var pointsWide: Double
     public var frames: [CursorSample]
+    public var cursors: [CursorImage]
 
-    public init(fps: Int, width: Int, height: Int, frames: [CursorSample] = []) {
-        self.fps = fps; self.width = width; self.height = height; self.frames = frames
+    public init(fps: Int, width: Int, height: Int, pointsWide: Double, frames: [CursorSample] = [],
+                cursors: [CursorImage] = []) {
+        self.fps = fps; self.width = width; self.height = height; self.pointsWide = pointsWide
+        self.frames = frames; self.cursors = cursors
     }
 
     public var duration: Double { Double(frames.count) / Double(max(fps, 1)) }
@@ -61,20 +90,35 @@ public struct ZoomSegment: Codable, Hashable, Identifiable, Sendable {
     public var end: Double
     public var level: Double
     public var focus: [Focus]
+    /// Follow the pointer instead of the fixed focus points.
+    public var followsCursor: Bool
 
-    public init(start: Double, end: Double, level: Double, focus: [Focus]) {
+    public init(start: Double, end: Double, level: Double, focus: [Focus], followsCursor: Bool = false) {
         self.start = start; self.end = end; self.level = level; self.focus = focus
+        self.followsCursor = followsCursor
     }
 
-    enum CodingKeys: String, CodingKey { case start, end, level, focus }
+    enum CodingKeys: String, CodingKey { case start, end, level, focus, followsCursor }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        start = try c.decode(Double.self, forKey: .start)
+        end = try c.decode(Double.self, forKey: .end)
+        level = try c.decode(Double.self, forKey: .level)
+        focus = try c.decode([Focus].self, forKey: .focus)
+        followsCursor = try c.decodeIfPresent(Bool.self, forKey: .followsCursor) ?? false
+    }
 
     public var duration: Double { end - start }
 
-    /// The view this zoom aims for at `t`.
-    public func view(at t: Double) -> ZoomView {
+    /// The view this zoom aims for at `t`, given where the pointer is.
+    public func view(at t: Double, cursor: Point? = nil) -> ZoomView {
+        if followsCursor, let c = cursor { return .at(level: level, x: c.x, y: c.y) }
         let f = focus.last { $0.t <= t } ?? focus.first ?? Focus(t: 0, x: 0.5, y: 0.5)
         return .at(level: level, x: f.x, y: f.y)
     }
+
+    public func contains(_ t: Double) -> Bool { t >= start && t < end }
 }
 
 public enum SmartZoom {
@@ -174,22 +218,26 @@ public enum SmartZoom {
     }
 
     /// The view the zooms aim for at `t` (identity outside them).
-    public static func target(_ segs: [ZoomSegment], at t: Double) -> ZoomView {
-        segs.first { t >= $0.start && t < $0.end }?.view(at: t) ?? .identity
+    public static func target(_ segs: [ZoomSegment], at t: Double, cursor: Point? = nil) -> ZoomView {
+        segs.first { $0.contains(t) }?.view(at: t, cursor: cursor) ?? .identity
     }
 
-    /// The view at each output frame, eased by the zoom spring.
-    public static func cameraPath(_ segs: [ZoomSegment], frames: Int, fps: Int) -> [ZoomView] {
-        let dt = 1 / Double(fps)
+    /// The zoom camera over a recording `duration` seconds long, eased by
+    /// the zoom spring and sampled `rate` times a second.
+    public static func track(_ segs: [ZoomSegment], duration: Double, cursor: SampledTrack<Point>? = nil,
+                             rate: Double = SampledTrack<ZoomView>.defaultRate) -> SampledTrack<ZoomView> {
         var spring = SpringZoom()
-        var out: [ZoomView] = []
-        out.reserveCapacity(frames)
-        for i in 0..<frames {
-            spring.target = target(segs, at: Double(i) * dt)
+        return SampledTrack(duration: duration, rate: rate) { t, dt in
+            spring.target = target(segs, at: t, cursor: cursor?.value(at: t))
             spring.step(dt)
-            out.append(clampedView(spring.value))
+            return clampedView(spring.value)
         }
-        return out
+    }
+
+    /// The view at each output frame.
+    public static func cameraPath(_ segs: [ZoomSegment], frames: Int, fps: Int) -> [ZoomView] {
+        let track = track(segs, duration: Double(frames) / Double(fps), rate: Double(fps))
+        return (0..<frames).map { track.value(at: Double($0 + 1) / Double(fps)) }
     }
 
     /// Kept inside the picture (only rounding can put it outside).

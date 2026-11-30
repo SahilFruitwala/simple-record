@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreVideo
 import Foundation
 import Metal
@@ -8,10 +9,8 @@ import Metal
 public final class MetalContext: @unchecked Sendable {
     public let device: MTLDevice
     public let queue: MTLCommandQueue
-    let library: MTLLibrary
     let layerPipeline: MTLRenderPipelineState
     let backgroundPipeline: MTLRenderPipelineState
-    let blitPipeline: MTLRenderPipelineState
     let linearSampler: MTLSamplerState
     let textureCache: CVMetalTextureCache
 
@@ -28,29 +27,9 @@ public final class MetalContext: @unchecked Sendable {
         queue.label = "SimpleRecord compositor"
         let options = MTLCompileOptions()
         options.mathMode = .fast
-        library = try device.makeLibrary(source: shaderSource, options: options)
-
-        func pipeline(_ vertex: String, _ fragment: String, blend: Bool) throws -> MTLRenderPipelineState {
-            let d = MTLRenderPipelineDescriptor()
-            d.vertexFunction = library.makeFunction(name: vertex)
-            d.fragmentFunction = library.makeFunction(name: fragment)
-            let a = d.colorAttachments[0]!
-            a.pixelFormat = .bgra8Unorm
-            if blend {
-                // Premultiplied alpha.
-                a.isBlendingEnabled = true
-                a.rgbBlendOperation = .add
-                a.alphaBlendOperation = .add
-                a.sourceRGBBlendFactor = .one
-                a.sourceAlphaBlendFactor = .one
-                a.destinationRGBBlendFactor = .oneMinusSourceAlpha
-                a.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            }
-            return try device.makeRenderPipelineState(descriptor: d)
-        }
-        layerPipeline = try pipeline("layer_vertex", "layer_fragment", blend: true)
-        backgroundPipeline = try pipeline("fullscreen_vertex", "background_fragment", blend: false)
-        blitPipeline = try pipeline("blit_vertex", "blit_fragment", blend: false)
+        let library = try device.makeLibrary(source: shaderSource, options: options)
+        layerPipeline = try Self.pipeline(device, library, "layer_vertex", "layer_fragment", blend: true)
+        backgroundPipeline = try Self.pipeline(device, library, "fullscreen_vertex", "background_fragment", blend: false)
 
         let sd = MTLSamplerDescriptor()
         sd.minFilter = .linear
@@ -67,6 +46,26 @@ public final class MetalContext: @unchecked Sendable {
         textureCache = cache
     }
 
+    private static func pipeline(_ device: MTLDevice, _ library: MTLLibrary, _ vertex: String, _ fragment: String,
+                                 blend: Bool) throws -> MTLRenderPipelineState {
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = library.makeFunction(name: vertex)
+        d.fragmentFunction = library.makeFunction(name: fragment)
+        let a = d.colorAttachments[0]!
+        a.pixelFormat = .bgra8Unorm
+        if blend {
+            // Premultiplied alpha.
+            a.isBlendingEnabled = true
+            a.rgbBlendOperation = .add
+            a.alphaBlendOperation = .add
+            a.sourceRGBBlendFactor = .one
+            a.sourceAlphaBlendFactor = .one
+            a.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            a.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+        return try device.makeRenderPipelineState(descriptor: d)
+    }
+
     /// A Metal view of a BGRA pixel buffer (no copy). Keep the returned
     /// `CVMetalTexture` alive until the GPU is done with the texture.
     public func texture(_ pb: CVPixelBuffer) -> (MTLTexture, CVMetalTexture)? {
@@ -77,9 +76,26 @@ public final class MetalContext: @unchecked Sendable {
         return (t, cv)
     }
 
+    /// A texture holding `image`, premultiplied (pointer images, pictures).
+    public func texture(_ image: CGImage) -> MTLTexture? {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0 else { return nil }
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        d.usage = .shaderRead
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: w * 4)
+        return t
+    }
+
     /// A pool of IOSurface-backed BGRA buffers the GPU can render into and
     /// the hardware encoder can read.
-    public func makePool(width: Int, height: Int, minimumCount: Int = 6) -> CVPixelBufferPool? {
+    public func makePool(width: Int, height: Int, minimumCount: Int = 4) -> CVPixelBufferPool? {
         let attrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey: width,
@@ -93,9 +109,13 @@ public final class MetalContext: @unchecked Sendable {
         return pool
     }
 
-    public func flushCache() {
-        CVMetalTextureCacheFlush(textureCache, 0)
-    }
+    /// Attributes for BGRA, Metal-compatible IOSurface buffers (readers,
+    /// capture outputs, video compositors).
+    public static let bgraAttributes: [String: any Sendable] = [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferMetalCompatibilityKey as String: true,
+        kCVPixelBufferIOSurfacePropertiesKey as String: [String: any Sendable](),
+    ]
 }
 
 public struct EngineError: LocalizedError, CustomStringConvertible {

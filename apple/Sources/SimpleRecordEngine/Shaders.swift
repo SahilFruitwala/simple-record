@@ -32,7 +32,7 @@ struct LayerUniforms {
     float opacityOpen;
     float opacityClose;
     int shape;            // 0 rect, 1 rounded, 2 circle, 3 pill, 4 squircle
-    int content;          // 0 texture, 1 color
+    int content;          // 0 opaque texture, 1 color, 2 ring, 3 premultiplied texture
     int mirror;
     int taps;             // motion blur taps (1 = still)
     int pass;             // 0 layer, 1 shadow
@@ -153,9 +153,19 @@ fragment float4 layer_fragment(VOut in [[stage_in]],
         float coverage = clamp(0.5 - d, 0.0, 1.0);
         if (coverage <= 0.0) continue;
 
-        float4 c;
+        float w = coverage * opacity;
+        if (u.content == 3) {
+            // Premultiplied picture (the pointer).
+            float2 local = (in.pixel - r.xy) / r.zw;
+            float4 uv = mix(u.uvOpen, u.uvClose, t);
+            acc += tex.sample(s, uv.xy + local * uv.zw) * w;
+            continue;
+        }
+        float4 c;  // straight alpha
         if (u.content == 1) {
             c = u.color;
+        } else if (u.content == 2) {
+            c = float4(0);  // a ring: only the border shows
         } else {
             float2 local = (in.pixel - r.xy) / r.zw;
             if (u.mirror != 0) local.x = 1.0 - local.x;
@@ -170,7 +180,7 @@ fragment float4 layer_fragment(VOut in [[stage_in]],
             float b = clamp(0.5 - (d + u.border), 0.0, 1.0);
             c = mix(u.borderColor, c, b);
         }
-        acc += float4(c.rgb, 1.0) * (coverage * opacity);
+        acc += float4(c.rgb * c.a, c.a) * w;
     }
     return acc / float(taps);
 }
@@ -190,21 +200,4 @@ fragment float4 background_fragment(VOut in [[stage_in]],
     return float4(c, 1.0);
 }
 
-// Draws a texture over the whole target (the preview).
-struct BlitOut {
-    float4 position [[position]];
-    float2 uv;
-};
-
-vertex BlitOut blit_vertex(uint vid [[vertex_id]]) {
-    float2 corner = float2(vid & 1, vid >> 1);
-    BlitOut o;
-    o.uv = corner;
-    o.position = float4(corner.x * 2 - 1, 1 - corner.y * 2, 0, 1);
-    return o;
-}
-
-fragment float4 blit_fragment(BlitOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]]) {
-    return tex.sample(s, in.uv);
-}
 """#

@@ -15,31 +15,25 @@ struct SimpleRecordApp: App {
                 .task { await model.launch() }
         }
         .windowStyle(.hiddenTitleBar)
-        .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1180, height: 760)
-        .commands {
-            CommandGroup(after: .newItem) {
-                Button(model.status.recording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
-                    .keyboardShortcut("r", modifiers: [.command, .shift])
-                Button(model.status.paused ? "Resume" : "Pause") { model.togglePause() }
-                    .keyboardShortcut("p", modifiers: [.command, .shift])
-                    .disabled(!model.status.recording)
-                Divider()
-                Button("Reveal Last Recording") { model.revealLastRecording() }
-                    .disabled(model.lastRecording == nil)
+        .commands { AppCommands(model: model) }
+
+        WindowGroup("Editor", id: "editor", for: URL.self) { $url in
+            if let url {
+                EditorRoot(url: url).environment(model)
             }
         }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1280, height: 820)
 
         MenuBarExtra {
             MenuBarContent().environment(model)
         } label: {
             Image(systemName: model.status.recording ? "record.circle.fill" : "record.circle")
-                .symbolRenderingMode(model.status.recording ? .multicolor : .monochrome)
         }
 
         Settings {
-            SettingsView()
-                .environment(model)
+            SettingsView().environment(model)
         }
     }
 }
@@ -53,13 +47,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
+struct AppCommands: Commands {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("Open Project…") {
+                if let url = chooseProject(in: model.outputFolder) { openWindow(id: "editor", value: url) }
+            }
+            .keyboardShortcut("o")
+            Divider()
+            Button(model.status.recording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+            Button(model.status.paused ? "Resume" : "Pause") { model.togglePause() }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(!model.status.recording)
+        }
+    }
+}
+
+/// Asks for a `.simplerecord` project.
+@MainActor
+func chooseProject(in folder: URL) -> URL? {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.treatsFilePackagesAsDirectories = false
+    panel.directoryURL = folder
+    panel.message = "Choose a SimpleRecord project (.simplerecord)"
+    guard panel.runModal() == .OK, let url = panel.url, url.pathExtension == ProjectFiles.pathExtension else { return nil }
+    return url
+}
+
+/// Opens a project; shows why if it can't.
+struct EditorRoot: View {
+    let url: URL
+    @State private var model: EditorModel?
+    @State private var failure: String?
+
+    var body: some View {
+        Group {
+            if let model {
+                EditorView(model: model)
+            } else if let failure {
+                ContentUnavailableView("Can't open \(url.lastPathComponent)", systemImage: "exclamationmark.triangle",
+                                       description: Text(failure))
+            } else {
+                ProgressView()
+            }
+        }
+        .frame(minWidth: 900, minHeight: 600)
+        .task {
+            do { model = try EditorModel(files: ProjectFiles(url)) } catch { failure = error.localizedDescription }
+        }
+    }
+}
+
 struct MenuBarContent: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Button(model.status.recording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
-            .keyboardShortcut("r", modifiers: [.command, .shift])
         if model.status.recording {
             Button(model.status.paused ? "Resume" : "Pause") { model.togglePause() }
         }
@@ -68,8 +118,8 @@ struct MenuBarContent: View {
             openWindow(id: "main")
             NSApp.activate()
         }
-        Button("Reveal Last Recording") { model.revealLastRecording() }
-            .disabled(model.lastRecording == nil)
+        Button("Reveal Last Project") { model.revealLastProject() }
+            .disabled(model.lastProject == nil)
         Divider()
         SettingsLink { Text("Settings…") }
         Button("Quit SimpleRecord") { NSApp.terminate(nil) }
@@ -77,29 +127,33 @@ struct MenuBarContent: View {
     }
 }
 
+/// The recording window: the live preview, recording controls and the look
+/// new recordings start with.
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         @Bindable var model = model
         HStack(spacing: 0) {
             VStack(spacing: 14) {
-                PreviewStage()
-                    .padding(.top, 8)
+                PreviewStage().padding(.top, 8)
                 ControlBar()
             }
             .padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                // A dim, slightly warm stage so the picture stands out.
-                LinearGradient(colors: [Color(white: 0.09), Color(white: 0.05)], startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
-            }
+            .background(LinearGradient(colors: [Color(white: 0.09), Color(white: 0.05)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea())
 
-            Inspector()
-                .frame(width: 300)
-                .background(.ultraThinMaterial)
-                .overlay(alignment: .leading) { Divider().ignoresSafeArea() }
+            ScrollView {
+                LookInspector(look: $model.settings.look, hasCamera: model.settings.camera, cameras: model.cameras,
+                              cameraID: $model.settings.cameraID, lockCanvas: model.status.recording)
+                    .padding(18)
+            }
+            .scrollIndicators(.never)
+            .frame(width: 300)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .leading) { Divider().ignoresSafeArea() }
         }
         .overlay(alignment: .top) {
             if let e = model.error {
@@ -109,10 +163,7 @@ struct ContentView: View {
             }
         }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: model.error)
-        .sheet(item: $model.editing) { r in
-            ZoomEditor(recording: r)
-                .environment(model)
-        }
+        .onAppear { model.openProject = { url in openWindow(id: "editor", value: url) } }
         .preferredColorScheme(.dark)
     }
 }

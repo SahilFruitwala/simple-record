@@ -30,7 +30,7 @@ struct RecordingSettings: View {
                     }
                 }
             }
-            Picker("Resolution", selection: $model.settings.longSide) {
+            Picker("Export size", selection: $model.settings.longSide) {
                 Text("1280 (720p)").tag(1280)
                 Text("1920 (1080p)").tag(1920)
                 Text("2560 (1440p)").tag(2560)
@@ -40,22 +40,13 @@ struct RecordingSettings: View {
             Picker("Frame rate", selection: $model.settings.fps) {
                 ForEach([24, 30, 60, 120], id: \.self) { Text("\($0) fps").tag($0) }
             }
-            Picker("Codec", selection: $model.settings.codec) {
+            Picker("Export codec", selection: $model.settings.codec) {
                 ForEach(VideoCodec.allCases) { Text($0.label).tag($0) }
-            }
-            if model.settings.codec != .prores {
-                LabeledContent("Bitrate") {
-                    HStack {
-                        Slider(value: $model.settings.megabits, in: 4...120, step: 2)
-                        Text("\(Int(model.settings.megabits)) Mb/s").monospacedDigit().frame(width: 70, alignment: .trailing)
-                    }
-                }
             }
             Picker("File", selection: $model.settings.container) {
                 Text(".mov").tag(Container.mov)
                 Text(".mp4").tag(Container.mp4)
             }
-            Toggle("Show the cursor", isOn: $model.settings.showCursor)
             LabeledContent("Save to") {
                 HStack {
                     Text(model.outputFolder.path(percentEncoded: false)).lineLimit(1).truncationMode(.middle)

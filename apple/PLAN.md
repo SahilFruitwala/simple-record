@@ -39,73 +39,94 @@ and a faster compositor.
 4. **Native look**: SwiftUI with the system's materials, SF Symbols, `MenuBarExtra`,
    `Settings` scene, real keyboard shortcuts, accessibility for free.
 
+## Reference
+
+[Screen Charm](https://screencharm.com) sets the bar for the feel: record raw, then everything
+is applied after recording and stays editable — auto-zoom on every click (level, duration,
+follow the pointer, per zoom), a re-rendered smooth pointer (size, smoothing, click ripples,
+hidden when idle), automatic motion blur on pointer moves and zooms, video style (padding,
+corner radius, shadow, background), camera layouts (bubble or pinned to an edge, split,
+vertical), trim and cut, speed per clip (0.5-16x), blur regions, undo, save and resume,
+export up to 4K, previews as smooth as the export on 120 Hz displays.
+
 ## Architecture
+
+Recording and editing are separate: the recorder writes raw tracks, and an edit is a pure
+description applied when a frame is drawn. One path draws every frame (preview, scrubbing,
+export), so what you see is what you export.
 
 ```
 apple/
-  Package.swift
   Sources/
-    SimpleRecordKit/     pure Swift (Foundation only): layouts, springs, smart zoom,
-                         settings. Unit-tested, also builds on Linux.
-    SimpleRecordEngine/  capture, Metal compositor, writer, recorder, exporter
-    SimpleRecord/        the SwiftUI app
-  Tests/SimpleRecordKitTests/
-  scripts/bundle.sh      builds SimpleRecord.app from the package
+    SimpleRecordKit/     pure Swift, unit-tested, no I/O
+      Geometry, Layout     rectangles, colours, the 9 layouts and 5 frame shapes
+      Spring               closed-form damped springs (frame-rate independent)
+      Tracks               SampledTrack (precomputed motion), CursorTrack (smoothing,
+                           presence, ripples)
+      SmartZoom            zooms from clicks (port of zoom.rs), the zoom track
+      Settings             Look (shared by recorder and project), CursorStyle, RecorderSettings
+      EditProject          the edit: look, zooms, clips with speed; time mapping; files
+      FrameDescriber       (project, motion, time) -> RenderSnapshot; CursorOverlay
+      SceneAnimator        live layout changes on springs -> RenderSnapshot
+    SimpleRecordEngine/  I/O and GPU
+      ScreenCapture, CameraCapture, CursorRecorder   sources
+      RawRecorder, MovieWriter                       raw tracks into a project package
+      LiveSession          sources + live preview + recording
+      Textures             TextureProvider (where layer pictures come from)
+      Compositor, Shaders  RenderSnapshot -> pixels (Metal, motion blur)
+      ProjectComposition   AVComposition (cuts, speed, sound) + custom AVVideoCompositing
+                           that draws each frame with the Compositor; ProjectExporter
+    SimpleRecord/        SwiftUI: recording window, editor window, settings, menu bar
 ```
 
-### Frame path (recording)
+Design rules: the Kit decides *what* a frame shows and is pure (testable, deterministic);
+the engine decides *how* to get pixels and has no layout logic; views bind to a `Look` or
+an `EditProject` and never compute geometry themselves. One `RenderSnapshot` type is the
+only interface between timelines and the GPU; one `LookInspector` edits a look wherever
+it is shown.
+
+### Recording
 
 ```
-SCStream (screen, IOSurface BGRA) ─┐
-AVCaptureSession (camera, 420v) ──┼─> CVMetalTextureCache ─> Compositor (Metal)
-                                  │        layers + springs + motion blur
-                                  │                │
-                                  │   IOSurface pixel buffer from a pool
-                                  │        ├─> AVAssetWriter (HEVC/H.264/ProRes, hardware)
-                                  │        └─> preview CAMetalLayer (display-paced)
-SCStream audio + mic ─────────────┴─> AVAssetWriter audio inputs (AAC)
+SCStream (screen, native res, no pointer) --> screen.mov  (HEVC, VFR) + system audio + mic
+AVCaptureSession (camera)                 --> camera.mov
+NSEvent / NSCursor (pointer, clicks, keys) --> events.json + cursors/*.png
+                                           --> project.json (look, zooms found from clicks)
 ```
 
-Smart zoom recordings also keep the screen and camera on their own, and log the cursor,
-clicks and keys per frame. The editor then shows the zooms on a timeline, previews them
-live through the same compositor and exports the zoomed movie offline (faster than real
-time) with the same motion blur.
+Nothing is composed while recording, so it costs little more than the encoders. The live
+preview draws the same scene as the edit will (layouts glide on springs, the pointer is
+redrawn smoothed) at the display's refresh rate.
+
+### Editing and export
+
+`ProjectComposition` builds an `AVMutableComposition` from the clips (cuts and speed
+changes apply to video and sound together, pitch kept) and an `AVVideoComposition` whose
+custom compositor asks `FrameDescriber` for the frame at that time and draws it with the
+`Compositor`. AVPlayer plays it at 120 fps in the editor; `AVAssetExportSession` exports
+it. Zoom and pointer motion are precomputed per edit (`ProjectMotion`), so scrubbing to
+any time gives exactly the exported frame.
 
 ### Compositor
 
-One render pass per frame. For each layer, a vertex shader places a quad; the fragment
-shader:
-
-- evaluates the shape's signed distance (rounded rect, circle, pill, squircle as a
-  superellipse) for anti-aliased edges, border and a soft drop shadow drawn in a pass
-  underneath;
-- samples the source through the layer's content transform (fit, mirror, and the zoom
-  view for the screen), with bilinear filtering and a mip chain for downscaling;
-- **motion blur**: each layer carries its transform at the start and end of the
-  shutter. The pixel's source coordinate is computed for both, and N taps along that
-  segment are averaged (N from the distance in output pixels, 1 to 24). This covers zoom,
-  pan, moves and resizes, since they're all affine.
-
-Background: gradient or image, rendered once per size into a cached texture.
-
-### Motion
-
-`Spring` is a damped harmonic oscillator integrated analytically (exact for any
-time step, so it doesn't depend on the frame rate), parameterised like SwiftUI's
-`spring(response:dampingFraction:)`. `SpringRect`, `SpringView` (zoom width + center,
-one spring so the view's edges move together) and `SpringValue` build on it. The
-compositor asks each layer for its value at the shutter's open and close times.
+One render pass per frame. Each layer is a quad; the fragment shader integrates it over
+the shutter: at each tap the layer's rectangle and the part of its source it shows are
+interpolated between shutter open and close, the pixel is shaped by a signed distance
+(rounded rect, circle, pill, squircle), bordered and sampled (supersampled when the
+source is scaled down, so a 5K screen stays crisp at 1080p). Averaging the taps is real
+motion blur for zoom, pan, moves, resizes and the pointer. Taps scale with the distance
+moved (1 to 24); a still layer takes one.
 
 ## Phases
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Package, CI on macOS. Kit: layouts (9 templates, 5 frame shapes), springs, smart zoom (port of `zoom.rs`), settings. Engine: Metal compositor with shapes, shadows, borders, motion blur; screen + system audio + mic capture; camera; writer; recorder with smart-zoom sidecars; exporter. App: main window with live preview, scene gallery, camera bubble drag with spring snap, background presets, record/pause/stop, menu bar extra, settings. | In progress |
-| 2 | Smart zoom editor: timeline with zoom segments (drag, resize, level), scrubbing preview, export with progress. Smooth cursor (hide the captured cursor and draw a sprung one, with click ripples). | |
-| 3 | Custom scenes (layers: image, text, color, video, other displays/cameras), studio mode, announcements, chroma key and color correction in the shader, region and window capture, per-app audio. | |
-| 4 | Audio: mic filters (high-pass, RNNoise via a small C library or Apple's voice processing, gate, compressor) in an AVAudioEngine graph, monitoring, meters. | |
-| 5 | Live: replay buffer (VTCompressionSession ring), RTMP/RTMPS over Network.framework, SRT, WHIP. Stream keys in Keychain. | |
-| 6 | Parity check against the Rust app, then remove the Rust app, `zerorec/` and `vendor/`, move CI and release to the Swift build. | |
+| 1 | Kit, engine, recording window, editor with timeline (clips, split, speed, zooms: move, resize, level, follow pointer), pointer re-rendering with smoothing and ripples, motion blur, style, undo, export. CI builds and tests on macOS. | In progress |
+| 2 | Camera layouts pinned to an edge, vertical split that follows the pointer, background images and blur, device frames, trim handles on clips, keyboard shortcuts throughout, project autosave and recent projects. | |
+| 3 | Blur regions, captions (Speech framework, on device), mic enhancement (voice isolation), background music, webcam background removal (Vision person segmentation). | |
+| 4 | Region and window capture, multiple cameras, custom scenes with image/text layers, announcements. | |
+| 5 | Live: replay buffer, RTMP/SRT/WHIP streaming (port of `zerorec/src/live`). | |
+| 6 | Parity check against the Rust app, then remove it, `zerorec/` and `vendor/`, and move release to the Swift build. | |
 
 Until phase 6 both apps live in the repository; the Rust app keeps building and
 releasing as it does now.

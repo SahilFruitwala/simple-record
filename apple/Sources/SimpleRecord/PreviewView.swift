@@ -10,24 +10,24 @@ import SwiftUI
 /// (120 Hz on ProMotion), so moves and zooms look as smooth here as in the
 /// file.
 struct PreviewView: NSViewRepresentable {
-    let engine: RecordingEngine
+    let session: LiveSession
 
     func makeNSView(context: Context) -> MetalPreviewView {
-        MetalPreviewView(engine: engine)
+        MetalPreviewView(session: session)
     }
 
     func updateNSView(_ view: MetalPreviewView, context: Context) {}
 }
 
 final class MetalPreviewView: NSView {
-    let engine: RecordingEngine
+    let session: LiveSession
     private let metalLayer = CAMetalLayer()
     private var link: CADisplayLink?
 
-    init(engine: RecordingEngine) {
-        self.engine = engine
+    init(session: LiveSession) {
+        self.session = session
         super.init(frame: .zero)
-        metalLayer.device = engine.metal.device
+        metalLayer.device = session.metal.device
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
         metalLayer.isOpaque = true
@@ -72,7 +72,7 @@ final class MetalPreviewView: NSView {
 
     @objc private func step(_ link: CADisplayLink) {
         guard let window, window.occlusionState.contains(.visible), bounds.width > 1 else { return }
-        engine.renderPreview(into: metalLayer)
+        session.renderPreview(into: metalLayer)
     }
 
     deinit {
@@ -87,10 +87,10 @@ struct PreviewStage: View {
 
     var body: some View {
         GeometryReader { geo in
-            let aspect = model.outputAspect
+            let aspect = model.previewAspect
             let size = fitted(aspect: aspect, in: geo.size)
             ZStack {
-                PreviewView(engine: model.engine)
+                PreviewView(session: model.session)
                     .frame(width: size.width, height: size.height)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay {
@@ -125,12 +125,12 @@ struct PreviewStage: View {
     private func cameraDrag(size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { v in
-                guard model.settings.scene.hasPip, model.settings.camera else { return }
+                guard model.settings.look.scene.hasPip, model.settings.camera else { return }
                 if !model.draggingCamera {
                     guard hitsCamera(v.startLocation, size: size) else { return }
                 }
-                let w = Double(max(model.status.outputWidth, 1)), h = Double(max(model.status.outputHeight, 1))
-                let r = model.settings.pip.rect(w: w, h: h, camAspect: 16.0 / 9.0)
+                let w = Double(max(model.status.previewWidth, 1)), h = Double(max(model.status.previewHeight, 1))
+                let r = model.settings.look.pip.rect(w: w, h: h, camAspect: 16.0 / 9.0)
                 // Keep the grab point under the pointer.
                 let sx = Double(v.startLocation.x / size.width), sy = Double(v.startLocation.y / size.height)
                 if !model.draggingCamera {
@@ -148,8 +148,8 @@ struct PreviewStage: View {
     @State private var grabOffset = CGPoint.zero
 
     private func hitsCamera(_ p: CGPoint, size: CGSize) -> Bool {
-        let w = Double(max(model.status.outputWidth, 1)), h = Double(max(model.status.outputHeight, 1))
-        let r = model.settings.pip.rect(w: w, h: h, camAspect: 16.0 / 9.0)
+        let w = Double(max(model.status.previewWidth, 1)), h = Double(max(model.status.previewHeight, 1))
+        let r = model.settings.look.pip.rect(w: w, h: h, camAspect: 16.0 / 9.0)
         return r.contains(Double(p.x / size.width) * w, Double(p.y / size.height) * h)
     }
 }
