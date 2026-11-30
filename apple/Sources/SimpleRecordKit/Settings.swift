@@ -57,11 +57,15 @@ public struct Look: Codable, Hashable, Sendable {
     public var overlays: [OverlayLayer] = []
     /// Chrome around the screen.
     public var device: DeviceFrame = .none
+    /// How a layout switch looks, and how long it takes.
+    public var transition: TransitionStyle = .move
+    public var transitionSeconds = 0.5
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
         case scene, canvas, canvasChosen, pip, background, cursor, zoomLevel, shutterAngle, overlays, device
+        case transition, transitionSeconds
     }
 
     public init(from decoder: Decoder) throws {
@@ -77,6 +81,8 @@ public struct Look: Codable, Hashable, Sendable {
         shutterAngle = c.decode(.shutterAngle, or: d.shutterAngle)
         overlays = c.decode(.overlays, or: [])
         device = c.decode(.device, or: .none)
+        transition = c.decode(.transition, or: .move)
+        transitionSeconds = c.decode(.transitionSeconds, or: 0.5)
     }
 
     /// Values in range.
@@ -94,6 +100,7 @@ public struct Look: Codable, Hashable, Sendable {
         l.background.blur = l.background.blur.clamped(0, 0.1)
         l.cursor.size = l.cursor.size.clamped(0.5, 3)
         l.cursor.smoothing = l.cursor.smoothing.clamped(0, 1)
+        l.transitionSeconds = l.transitionSeconds.clamped(0.1, 2)
         return l
     }
 
@@ -119,6 +126,38 @@ public struct Look: Codable, Hashable, Sendable {
     }
 }
 
+/// How the scene changes on a layout switch.
+public enum TransitionStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// Instant.
+    case cut
+    /// Cross-dissolve from the old layout to the new one.
+    case fade
+    /// Layers glide to their new places; others fade in or out.
+    case move
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .cut: "Cut"
+        case .fade: "Fade"
+        case .move: "Move"
+        }
+    }
+}
+
+/// The camera's capture size.
+public enum CameraResolution: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto, p720 = "720p", p1080 = "1080p", p4k = "4k"
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .auto: "Automatic"
+        case .p720: "720p"
+        case .p1080: "1080p"
+        case .p4k: "4K"
+        }
+    }
+}
+
 /// What and how to capture, saved between launches.
 public struct RecorderSettings: Codable, Hashable, Sendable {
     /// The look new recordings start with.
@@ -135,8 +174,15 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public var microphoneID: String?
     /// Clean up the mic as it's recorded (low cut, gate, compressor).
     public var cleanMic = false
+    /// The microphone's name, to find it again if its ID changes (some USB mics).
+    public var microphoneName: String?
     public var camera = true
     public var cameraID: String?
+    public var cameraResolution: CameraResolution = .auto
+    /// Record every window of this app (bundle ID) on the display, and nothing else.
+    public var appBundleID: String?
+    /// Leave SimpleRecord's own windows in display captures (for demos).
+    public var showSelf = false
     /// The display to record (CGDirectDisplayID), or nil for the main one.
     public var displayID: UInt32?
     /// Record one window (CGWindowID) instead of a display.
@@ -155,6 +201,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, cleanMic, camera, cameraID
         case displayID, windowID, region, outputFolder, lowPowerPreview, hotkeys
+        case microphoneName, cameraResolution, appBundleID, showSelf
     }
 
     public init(from decoder: Decoder) throws {
@@ -177,6 +224,10 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         outputFolder = c.decode(.outputFolder, or: nil)
         lowPowerPreview = c.decode(.lowPowerPreview, or: d.lowPowerPreview)
         hotkeys = c.decode(.hotkeys, or: d.hotkeys)
+        microphoneName = c.decode(.microphoneName, or: nil)
+        cameraResolution = c.decode(.cameraResolution, or: .auto)
+        appBundleID = c.decode(.appBundleID, or: nil)
+        showSelf = c.decode(.showSelf, or: false)
     }
 
     public var normalized: RecorderSettings {
@@ -230,10 +281,22 @@ public struct Hotkey: Codable, Hashable, Sendable {
 public struct Hotkeys: Codable, Hashable, Sendable {
     public var record: Hotkey? = Hotkey(keyCode: 15, command: true, shift: true)   // ⇧⌘R
     public var pause: Hotkey? = Hotkey(keyCode: 35, command: true, shift: true)    // ⇧⌘P
+    public var saveReplay: Hotkey?
+    public var stream: Hotkey?
+    public var nextScene: Hotkey?
+    public var previousScene: Hotkey?
+    /// Studio mode: the staged scene goes live.
+    public var studioGo: Hotkey?
     public init() {}
 
+    /// Every shortcut by action, in the order Settings lists them.
+    public var all: [Hotkey?] { [record, pause, saveReplay, stream, nextScene, previousScene, studioGo] }
+
     /// Two actions on one shortcut.
-    public var hasConflict: Bool { record != nil && record == pause }
+    public var hasConflict: Bool {
+        let set = all.compactMap { $0 }
+        return Set(set).count != set.count
+    }
 }
 
 /// A rectangle of a display, in points from its top left.

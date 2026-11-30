@@ -32,7 +32,13 @@ struct SimpleRecordApp: App {
         MenuBarExtra {
             MenuBarContent().environment(model)
         } label: {
-            Image(systemName: model.status.recording ? "record.circle.fill" : "record.circle")
+            if model.status.recording {
+                // Red while recording, with the time recorded.
+                Image(nsImage: MenuBarIcon.recording)
+                Text(Timecode.short(model.status.elapsed)).monospacedDigit()
+            } else {
+                Image(systemName: "record.circle")
+            }
         }
 
         Settings {
@@ -265,4 +271,16 @@ struct RecorderInspector: View {
                              cameraID: $model.settings.cameraID, lockCanvas: model.status.recording,
                              feeds: model.feedChoices, pages: pages)
     }
+}
+
+/// The menu bar's recording icon: drawn red (menu bar symbols are
+/// templates, which macOS tints black or white).
+enum MenuBarIcon {
+    @MainActor static let recording: NSImage = {
+        let config = NSImage.SymbolConfiguration(paletteColors: [.systemRed])
+        let image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Recording")?
+            .withSymbolConfiguration(config) ?? NSImage()
+        image.isTemplate = false
+        return image
+    }()
 }

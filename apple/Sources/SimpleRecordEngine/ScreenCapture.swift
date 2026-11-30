@@ -8,6 +8,7 @@ import ScreenCaptureKit
 public struct WindowInfo: Identifiable, Hashable, Sendable {
     public var id: CGWindowID
     public var app: String
+    public var bundleID: String
     public var title: String
     public var label: String { title.isEmpty ? app : "\(app) — \(title)" }
 }
@@ -37,10 +38,16 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         public var systemAudio: Bool
         public var microphone: Bool
         public var microphoneID: String?
+        /// Record only this app's windows on the display.
+        public var appBundleID: String?
+        /// Leave SimpleRecord's own windows in a display capture.
+        public var showSelf: Bool
 
         public init(displayID: CGDirectDisplayID?, windowID: CGWindowID? = nil, region: CGRect? = nil, fps: Int,
-                    showCursor: Bool, systemAudio: Bool, microphone: Bool, microphoneID: String?) {
+                    showCursor: Bool, appBundleID: String? = nil, showSelf: Bool = false,
+                    systemAudio: Bool, microphone: Bool, microphoneID: String?) {
             self.displayID = displayID; self.windowID = windowID; self.region = region; self.fps = fps; self.showCursor = showCursor
+            self.appBundleID = appBundleID; self.showSelf = showSelf
             self.systemAudio = systemAudio; self.microphone = microphone; self.microphoneID = microphoneID
         }
     }
@@ -69,7 +76,8 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 && $0.owningApplication?.processID != me && $0.owningApplication != nil
                 // Only apps with a Dock icon: no system helpers or agents.
                 && NSRunningApplication(processIdentifier: $0.owningApplication!.processID)?.activationPolicy == .regular }
-            .map { WindowInfo(id: $0.windowID, app: $0.owningApplication?.applicationName ?? "", title: $0.title ?? "") }
+            .map { WindowInfo(id: $0.windowID, app: $0.owningApplication?.applicationName ?? "",
+                              bundleID: $0.owningApplication?.bundleIdentifier ?? "", title: $0.title ?? "") }
             .sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
     }
 
@@ -105,8 +113,13 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
             w = Int((window.frame.width * scale).rounded()) & ~1
             h = Int((window.frame.height * scale).rounded()) & ~1
             captureArea = window.frame
+        } else if let bundle = config.appBundleID,
+                  let app = content.applications.first(where: { $0.bundleIdentifier == bundle }) {
+            filter = SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
+            captureArea = CGDisplayBounds(scDisplay.displayID)
         } else {
-            filter = SCContentFilter(display: scDisplay, excludingApplications: me, exceptingWindows: [])
+            filter = SCContentFilter(display: scDisplay, excludingApplications: config.showSelf ? [] : me,
+                                     exceptingWindows: [])
             captureArea = CGDisplayBounds(scDisplay.displayID)
         }
         let c = SCStreamConfiguration()

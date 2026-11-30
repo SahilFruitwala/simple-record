@@ -25,6 +25,7 @@ public final class SceneAnimator {
     private var time: Double?
     /// The layer being dragged follows the pointer on a snappier spring.
     public var dragKey: String?
+    private var fadeCount = 0
 
     public init() {}
 
@@ -34,8 +35,31 @@ public final class SceneAnimator {
 
     /// Show `frame` (in a `w`x`h` frame) from now on, gliding there unless
     /// `animate` is false.
-    public func setFrame(_ frame: Frame, width w: Double, height h: Double, animate: Bool = true) {
-        let animate = animate && time != nil
+    public func setFrame(_ frame: Frame, width w: Double, height h: Double, animate: Bool = true,
+                         style: TransitionStyle = .move, seconds: Double = 0.5) {
+        let animate = animate && time != nil && style != .cut
+        // Springs settle in about their response; scale to the chosen length.
+        let scale = (seconds / 0.5).clamped(0.2, 4)
+        func timed(_ p: SpringParams) -> SpringParams {
+            SpringParams(response: p.response * scale, dampingFraction: p.dampingFraction)
+        }
+        let fade = animate && style == .fade
+        if fade {
+            // Every layer on screen dissolves out where it is; the new layout dissolves in.
+            fadeCount += 1
+            var renamed: [String] = []
+            for key in order {
+                guard var t = tracks[key] else { continue }
+                tracks[key] = nil
+                let k = t.leaving ? key : "\(key)~fade\(fadeCount)"
+                t.leaving = true
+                t.opacity.params = timed(.smooth)
+                t.opacity.target = 0
+                tracks[k] = t
+                renamed.append(k)
+            }
+            order = renamed
+        }
         // A new frame shape: carry every layer over in proportion, so the
         // layout still glides into place instead of jumping.
         if animate, w != size.w || h != size.h, size.w > 0, size.h > 0 {
@@ -56,7 +80,7 @@ public final class SceneAnimator {
         for p in frame.layers {
             seen.insert(p.key)
             newOrder.append(p.key)
-            let params: SpringParams = p.key == dragKey || p.content.isCamera ? .snappy : .smooth
+            let params: SpringParams = p.key == dragKey ? .snappy : timed(p.content.isCamera ? .snappy : .smooth)
             if var t = tracks[p.key], animate {
                 t.placed = p
                 t.rect.params = params
@@ -65,10 +89,10 @@ public final class SceneAnimator {
                 t.leaving = false
                 tracks[p.key] = t
             } else if animate {
-                // Comes in: fades and grows a little from its center.
-                var r = SpringRect(p.rect.insetBy(min(p.rect.w, p.rect.h) * 0.04), params: params)
+                // Comes in: fades and grows a little from its center (a fade only fades).
+                var r = SpringRect(fade ? p.rect : p.rect.insetBy(min(p.rect.w, p.rect.h) * 0.04), params: params)
                 r.target = p.rect
-                var o = Spring(0, params: .smooth)
+                var o = Spring(0, params: timed(.smooth))
                 o.target = p.opacity
                 tracks[p.key] = Track(placed: p, rect: r, opacity: o)
             } else {
@@ -80,6 +104,7 @@ public final class SceneAnimator {
         for (i, key) in order.enumerated() where !seen.contains(key) {
             if animate, var t = tracks[key] {
                 t.leaving = true
+                t.opacity.params = timed(.smooth)
                 t.opacity.target = 0
                 tracks[key] = t
                 newOrder.insert(key, at: min(i, newOrder.count))

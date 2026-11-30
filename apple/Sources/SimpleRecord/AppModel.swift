@@ -15,12 +15,16 @@ final class AppModel {
     var settings: RecorderSettings {
         didSet {
             guard settings != oldValue else { return }
+            if settings.microphoneID != oldValue.microphoneID {
+                settings.microphoneName = microphones.first { $0.id == settings.microphoneID }?.name
+            }
             save()
             if settings.hotkeys != oldValue.hotkeys { hotkeys?.register(settings.hotkeys) }
             if sourcesChanged(from: oldValue) && !status.recording {
                 Task { await restartSources() }
             } else {
                 if settings.camera != oldValue.camera || settings.cameraID != oldValue.cameraID
+                    || settings.cameraResolution != oldValue.cameraResolution
                     || settings.look.scene != oldValue.look.scene {
                     try? session.updateCamera(settings)
                 }
@@ -46,6 +50,18 @@ final class AppModel {
         settings.look = next
         nextLook = next
     }
+    /// Picks the next (or previous) layout template: the staged one in
+    /// studio mode, else the live one. The frame shape stays while recording.
+    func stepScene(_ by: Int) {
+        var l = studio ? nextLook : settings.look
+        let all = SceneTemplate.allCases
+        let i = all.firstIndex(of: l.scene) ?? 0
+        let (canvas, chosen) = (l.canvas, l.canvasChosen)
+        l.choose(all[(i + by + all.count) % all.count])
+        if status.recording { l.canvas = canvas; l.canvasChosen = chosen }
+        if studio { nextLook = l } else { settings.look = l }
+    }
+
     /// The announcement being set up in the sidebar, remembered between launches.
     var announcement: Announcement = {
         guard let d = UserDefaults.standard.data(forKey: "announcement"),
@@ -126,6 +142,7 @@ final class AppModel {
     private func sourcesChanged(from o: RecorderSettings) -> Bool {
         settings.displayID != o.displayID || settings.windowID != o.windowID || settings.region != o.region || settings.fps != o.fps || settings.systemAudio != o.systemAudio
             || settings.microphone != o.microphone || settings.microphoneID != o.microphoneID
+            || settings.appBundleID != o.appBundleID || settings.showSelf != o.showSelf
     }
 
     var previewAspect: Double {
@@ -137,12 +154,22 @@ final class AppModel {
     func launch() async {
         cameras = CameraCapture.cameras().map { DeviceInfoItem(id: $0.id, name: $0.name) }
         microphones = CameraCapture.microphones().map { DeviceInfoItem(id: $0.id, name: $0.name) }
+        // A mic whose ID changed (some USB mics do) is found again by its name.
+        if let id = settings.microphoneID, !microphones.contains(where: { $0.id == id }),
+           let name = settings.microphoneName, let same = microphones.first(where: { $0.name == name }) {
+            settings.microphoneID = same.id
+        }
         screenAccess = CGPreflightScreenCaptureAccess()
         startStatusTimer()
         hotkeys = GlobalHotkeys { [weak self] action in
             switch action {
             case .record: self?.toggleRecording()
             case .pause: if self?.status.recording == true { self?.togglePause() }
+            case .saveReplay: self?.saveReplay()
+            case .stream: self?.toggleStreaming()
+            case .nextScene: self?.stepScene(1)
+            case .previousScene: self?.stepScene(-1)
+            case .studioGo: self?.goLive()
             }
         }
         hotkeys?.register(settings.hotkeys)

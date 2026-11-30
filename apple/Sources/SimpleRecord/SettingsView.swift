@@ -68,6 +68,13 @@ struct RecordingSettings: View {
                 Text(".mov").tag(Container.mov)
                 Text(".mp4").tag(Container.mp4)
             }
+            Picker("Camera size", selection: $model.settings.cameraResolution) {
+                ForEach(CameraResolution.allCases) { Text($0.label).tag($0) }
+            }
+            Toggle(isOn: $model.settings.showSelf) {
+                Text("Show SimpleRecord in recordings")
+                Text("Leaves this app's own windows in a display capture, for demos.")
+            }
             Toggle("Low-power preview (half the rate and resolution)", isOn: $model.settings.lowPowerPreview)
             LabeledContent("Save to") {
                 HStack {
@@ -125,8 +132,13 @@ struct ShortcutSettings: View {
         Form {
             LabeledContent("Start / stop recording") { HotkeyField(hotkey: $model.settings.hotkeys.record) }
             LabeledContent("Pause / resume") { HotkeyField(hotkey: $model.settings.hotkeys.pause) }
+            LabeledContent("Save replay") { HotkeyField(hotkey: $model.settings.hotkeys.saveReplay) }
+            LabeledContent("Go live / stop stream") { HotkeyField(hotkey: $model.settings.hotkeys.stream) }
+            LabeledContent("Next layout") { HotkeyField(hotkey: $model.settings.hotkeys.nextScene) }
+            LabeledContent("Previous layout") { HotkeyField(hotkey: $model.settings.hotkeys.previousScene) }
+            LabeledContent("Go Live (studio mode)") { HotkeyField(hotkey: $model.settings.hotkeys.studioGo) }
             if model.settings.hotkeys.hasConflict {
-                Label("Both actions have the same shortcut", systemImage: "exclamationmark.triangle.fill")
+                Label("Two actions have the same shortcut", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)
             }
             Text("These work while another app is in front. In the editor: Space plays, ⌘B splits, Delete removes the selection, the arrows step a frame.")

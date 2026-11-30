@@ -7,7 +7,7 @@ import SimpleRecordKit
 /// no Accessibility permission needed). Re-register whenever they change.
 @MainActor
 final class GlobalHotkeys {
-    enum Action: UInt32 { case record = 1, pause = 2 }
+    enum Action: UInt32, CaseIterable { case record = 1, pause, saveReplay, stream, nextScene, previousScene, studioGo }
 
     private var refs: [EventHotKeyRef] = []
     private var handler: EventHandlerRef?
@@ -33,7 +33,7 @@ final class GlobalHotkeys {
     func register(_ keys: Hotkeys) {
         refs.forEach { UnregisterEventHotKey($0) }
         refs.removeAll()
-        for (action, key) in [(Action.record, keys.record), (.pause, keys.pause)] {
+        for (action, key) in zip(Action.allCases, keys.all) {
             guard let key, key.isUsable else { continue }
             var mods: UInt32 = 0
             if key.command { mods |= UInt32(cmdKey) }

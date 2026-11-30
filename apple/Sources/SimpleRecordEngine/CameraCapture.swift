@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CoreMedia
 import Foundation
+import SimpleRecordKit
 
 public struct DeviceInfo: Identifiable, Hashable, Sendable {
     public var id: String
@@ -34,11 +35,13 @@ public final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBuffer
     }
 
     public var isRunning: Bool { running }
+    private var resolution: CameraResolution = .auto
 
-    public func start(deviceID: String?) throws {
-        if running, deviceID == requestedID || deviceID == self.deviceID { return }
+    public func start(deviceID: String?, resolution: CameraResolution = .auto) throws {
+        if running, deviceID == requestedID || deviceID == self.deviceID, resolution == self.resolution { return }
         stop()
         requestedID = deviceID
+        self.resolution = resolution
         let device = deviceID.flatMap { AVCaptureDevice(uniqueID: $0) } ?? AVCaptureDevice.default(for: .video)
         guard let device else { throw EngineError("No camera") }
         let input = try AVCaptureDeviceInput(device: device)
@@ -49,7 +52,14 @@ public final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBuffer
         session.beginConfiguration()
         session.inputs.forEach { session.removeInput($0) }
         session.outputs.forEach { session.removeOutput($0) }
-        session.sessionPreset = .high
+        let preset: AVCaptureSession.Preset = switch resolution {
+        case .auto: .high
+        case .p720: .hd1280x720
+        case .p1080: .hd1920x1080
+        case .p4k: .hd4K3840x2160
+        }
+        // A size the camera can't do falls back to its best.
+        session.sessionPreset = device.supportsSessionPreset(preset) ? preset : .high
         guard session.canAddInput(input) else {
             session.commitConfiguration()
             return

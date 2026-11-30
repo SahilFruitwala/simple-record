@@ -125,6 +125,7 @@ public final class LiveSession: @unchecked Sendable {
         try await screen.start(.init(displayID: s.displayID, windowID: s.windowID,
                                      region: s.region.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) },
                                      fps: s.fps, showCursor: false,
+                                     appBundleID: s.windowID == nil ? s.appBundleID : nil, showSelf: s.showSelf,
                                      systemAudio: s.systemAudio,
                                      microphone: s.microphone, microphoneID: s.microphoneID))
         try updateCamera(s)
@@ -140,7 +141,7 @@ public final class LiveSession: @unchecked Sendable {
 
     public func updateCamera(_ s: RecorderSettings) throws {
         if s.camera && s.look.scene.usesCamera {
-            try camera.start(deviceID: s.cameraID)
+            try camera.start(deviceID: s.cameraID, resolution: s.cameraResolution)
         } else if recorder == nil {
             camera.stop()
             cameraFrame.value = nil
@@ -167,6 +168,8 @@ public final class LiveSession: @unchecked Sendable {
         videoPlayers.play(videoPaths)
         feeds.run(feedKeys, mainCameraID: camera.deviceID)
         renderQueue.async { [self] in
+            // Cut and fade are for a new layout; dragging the camera or styling it still glides.
+            let style: TransitionStyle = s.look.scene != look.scene ? s.look.transition : .move
             look = s.look
             hasMovingLayers = !videoPaths.isEmpty || !feedKeys.isEmpty
             lastPreview = nil
@@ -178,7 +181,8 @@ public final class LiveSession: @unchecked Sendable {
             let frame = look.frame(w: size.w, h: size.h, screenAspect: Double(screenSize.0) / Double(max(screenSize.1, 1)),
                                    camAspect: camAspect, hasCamera: hasCamera || s.camera)
             animator.dragKey = dragging ? "camera" : nil
-            animator.setFrame(frame, width: size.w, height: size.h, animate: animate)
+            animator.setFrame(frame, width: size.w, height: size.h, animate: animate,
+                              style: style, seconds: look.transitionSeconds)
         }
     }
 

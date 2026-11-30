@@ -24,6 +24,22 @@ struct LookInspector: View {
         VStack(alignment: .leading, spacing: 24) {
             if pages.contains(.scene) {
                 InspectorSection("Layout") { SceneGallery(look: $look) }
+                InspectorSection("Switching layouts") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("Transition", selection: $look.transition) {
+                            ForEach(TransitionStyle.allCases) { Text($0.label).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        if look.transition != .cut {
+                            HStack {
+                                Slider(value: $look.transitionSeconds, in: 0.1...2, step: 0.05)
+                                Text("\(Int((look.transitionSeconds * 1000).rounded())) ms")
+                                    .monospacedDigit().foregroundStyle(.secondary).frame(width: 56, alignment: .trailing)
+                            }
+                        }
+                    }
+                }
                 InspectorSection("Frame shape") { CanvasPicker(look: $look).disabled(lockCanvas) }
                 if look.scene.usesScreenLayer {
                     InspectorSection("Screen frame") { DevicePicker(device: $look.device) }

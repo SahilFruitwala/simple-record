@@ -31,9 +31,12 @@ extension EditProject {
     /// the look it starts from.
     func transition(at s: Double) -> (from: Look, progress: Double)? {
         guard let i = sceneChanges.lastIndex(where: { $0.time <= s }) else { return nil }
-        let p = (s - sceneChanges[i].time) / sceneTransition
+        let p = (s - sceneChanges[i].time) / look.transitionSeconds
         guard p < 1 else { return nil }
-        return (look(at: sceneChanges[i].time - 1e-6), p)
+        let from = look(at: sceneChanges[i].time - 1e-6)
+        // A cut is for a new layout; moving the camera bubble still glides.
+        if look.transition == .cut, from.scene != sceneChanges[i].scene { return nil }
+        return (from, p)
     }
 
     /// The resolved frame at recording time `s`, mid-glide during a switch.
@@ -44,6 +47,10 @@ extension EditProject {
         guard let t = transition(at: s) else { return to }
         let from = t.from.frame(w: width, h: height, screenAspect: rec.screenAspect,
                                 camAspect: rec.cameraAspect, hasCamera: rec.hasCamera)
+        // A fade is for a new layout; moving the camera bubble still glides.
+        if look.transition == .fade, t.from.scene != look(at: s).scene {
+            return Frame.crossfade(from, to, easeInOut(t.progress))
+        }
         return Frame.blend(from, to, easeInOut(t.progress))
     }
 }
@@ -68,6 +75,25 @@ extension Frame {
             var l = la
             l.opacity = la.opacity * (1 - k)
             out.layers.append(l)
+        }
+        return out
+    }
+}
+
+extension Frame {
+    /// `a` dissolving into `b`: nothing moves.
+    public static func crossfade(_ a: Frame, _ b: Frame, _ k: Double) -> Frame {
+        var out = b
+        let leaving = a.layers.map { la -> Placed in
+            var l = la
+            l.key += "~from"
+            l.opacity = la.opacity * (1 - k)
+            return l
+        }
+        out.layers = leaving + b.layers.map { lb in
+            var l = lb
+            l.opacity = lb.opacity * k
+            return l
         }
         return out
     }

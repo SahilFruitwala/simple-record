@@ -1,3 +1,4 @@
+import SimpleRecordEngine
 import SimpleRecordKit
 import SwiftUI
 
@@ -234,17 +235,24 @@ struct CaptureTarget: View {
                 if model.displays.count > 1 {
                     ForEach(model.displays) { d in
                         Button { pick(display: d.id) } label: {
-                            Label(d.name, systemImage: s.windowID == nil && s.region == nil && s.displayID == d.id ? "checkmark" : "display")
+                            Label(d.name, systemImage: s.windowID == nil && s.region == nil && s.appBundleID == nil && s.displayID == d.id ? "checkmark" : "display")
                         }
                     }
                 } else {
                     Button { pick(display: nil) } label: {
-                        Label("Whole display", systemImage: s.windowID == nil && s.region == nil ? "checkmark" : "display")
+                        Label("Whole display", systemImage: s.windowID == nil && s.region == nil && s.appBundleID == nil ? "checkmark" : "display")
                     }
                 }
                 Button { model.chooseRegion() } label: {
                     Label(s.region.map { "Area \($0.label)…" } ?? "Choose an area…",
                           systemImage: s.windowID == nil && s.region != nil ? "checkmark" : "rectangle.dashed")
+                }
+            }
+            Section("App") {
+                ForEach(apps, id: \.bundleID) { a in
+                    Button { pick(app: a.bundleID) } label: {
+                        Label(a.app, systemImage: s.windowID == nil && s.appBundleID == a.bundleID ? "checkmark" : "app")
+                    }
                 }
             }
             Section("Window") {
@@ -281,12 +289,25 @@ struct CaptureTarget: View {
         if let id = s.windowID {
             return model.windows.first { $0.id == id }?.app ?? "One window"
         }
+        if let b = s.appBundleID { return model.windows.first { $0.bundleID == b }?.app ?? "One app" }
         if let r = s.region { return "Area \(r.label)" }
         if model.displays.count > 1, let d = model.displays.first(where: { $0.id == s.displayID }) { return d.name }
         return "Whole display"
     }
 
+    /// One entry per app that has windows.
+    private var apps: [WindowInfo] {
+        var seen = Set<String>()
+        return model.windows.filter { !$0.bundleID.isEmpty && seen.insert($0.bundleID).inserted }
+    }
+
+    private func pick(app: String) {
+        model.settings.windowID = nil
+        model.settings.appBundleID = app
+    }
+
     private func pick(display: UInt32?) {
+        model.settings.appBundleID = nil
         model.settings.windowID = nil
         model.settings.region = nil
         model.settings.displayID = display
@@ -294,6 +315,7 @@ struct CaptureTarget: View {
 
     private func pick(window: UInt32) {
         model.settings.region = nil
+        model.settings.appBundleID = nil
         model.settings.windowID = window
     }
 }
@@ -320,5 +342,14 @@ struct LevelMeter: View {
         .padding(.bottom, 3)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+extension Timecode {
+    /// "m:ss", or "h:mm:ss" from an hour (the menu bar's timer).
+    static func short(_ seconds: Double) -> String {
+        let s = max(0, Int(seconds))
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+            : String(format: "%d:%02d", s / 60, s % 60)
     }
 }

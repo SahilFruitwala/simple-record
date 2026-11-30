@@ -19,6 +19,9 @@ public final class ReplayBuffer: @unchecked Sendable {
     /// Seconds kept now.
     public var span: Double { lock.lock(); defer { lock.unlock() }; return ring.span }
 
+    /// Bytes held in memory now.
+    public var bytes: Int { lock.lock(); defer { lock.unlock() }; return ring.bytes }
+
     func video(_ sb: CMSampleBuffer) {
         let t = RingTiming(pts: sb.presentationTimeStamp.seconds, key: sb.isKeyframe, size: sb.totalSampleSize)
         lock.lock(); ring.add(video: sb, t); lock.unlock()

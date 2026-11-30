@@ -148,6 +148,13 @@ struct LivePanel: View {
             }
             .disabled(!model.replayOn || model.savingReplay)
             .help("Save the last \(Int(model.replaySeconds)) seconds as an MP4 (⇧⌘S)")
+            if model.replayOn {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    let r = model.session.replay
+                    Text("\(Int(r.span)) s held · \(ByteCountFormatter.string(fromByteCount: Int64(r.bytes), countStyle: .memory)) in memory")
+                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }
