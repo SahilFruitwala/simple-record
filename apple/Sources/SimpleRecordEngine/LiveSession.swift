@@ -53,6 +53,10 @@ public final class LiveSession: @unchecked Sendable {
     private let renderQueue = DispatchQueue(label: "live.render", qos: .userInteractive)
     private let animator = SceneAnimator()
     private var look = Look()
+    /// The announcement on screen, timed on the host clock (render queue).
+    private var liveAnnouncement: ShownAnnouncement?
+    /// Announcements shown during the current recording (main thread).
+    private var announceLog: [ShownAnnouncement] = []
     /// Layout switches made during the current recording (main thread).
     private var sceneLog: [SceneChange] = []
     private var recordedLook: Look?
@@ -165,6 +169,12 @@ public final class LiveSession: @unchecked Sendable {
             let shutter = look.shutterFraction / 60
             var snap = animator.snapshot(shutter: shutter)
             addCursor(to: &snap, pose: pose, images: images, pointsWide: pointsWide, now: now)
+            if let a = liveAnnouncement {
+                snap.layers += a.layers(at: now, w: size.w, h: size.h).map(LayerState.still)
+                if Announcement.progress(start: a.start, hideAt: a.hideAt, secs: a.announcement.secs, t: now) == nil {
+                    liveAnnouncement = nil
+                }
+            }
             var cam = cameraFrame.value
             if let c = cam, look.pip.effects.removeBackground { cam = FrameFilters.shared.cutOut(c) ?? c }
             let frame = FrameTextures(metal: metal, screen: screenFrame.value, camera: cam, cursors: textures,
@@ -204,6 +214,37 @@ public final class LiveSession: @unchecked Sendable {
                           images: images, pointsWide: pointsWide, style: look.cursor, ripples: [])
     }
 
+    // MARK: Announcements
+
+    /// Slides `a` in now (replacing any that's up), and notes it in the
+    /// recording if one is running.
+    @MainActor
+    public func announce(_ a: Announcement) {
+        guard !a.isBlank else { return }
+        let now = CACurrentMediaTime()
+        if let r = recorder {
+            let t = r.elapsed
+            if let i = announceLog.indices.last, announceLog[i].hideAt == nil { announceLog[i].hideAt = t }
+            announceLog.append(ShownAnnouncement(announcement: a, start: t))
+        }
+        renderQueue.async { [self] in liveAnnouncement = ShownAnnouncement(announcement: a, start: now) }
+    }
+
+    /// Slides the announcement out.
+    @MainActor
+    public func hideAnnouncement() {
+        let now = CACurrentMediaTime()
+        if let r = recorder, let i = announceLog.indices.last, announceLog[i].hideAt == nil {
+            announceLog[i].hideAt = r.elapsed
+        }
+        renderQueue.async { [self] in
+            if liveAnnouncement?.hideAt == nil { liveAnnouncement?.hideAt = now }
+        }
+    }
+
+    /// Whether an announcement is showing (or sliding out).
+    public var announcementShowing: Bool { renderQueue.sync { liveAnnouncement != nil } }
+
     // MARK: Recording
 
     public var status: LiveStatus {
@@ -233,6 +274,7 @@ public final class LiveSession: @unchecked Sendable {
         Log.record.info("Recording \(files.folder.lastPathComponent, privacy: .public): screen \(screenSize.0)x\(screenSize.1), camera \(camSize != nil), \(s.fps) fps")
         cursorLog = []
         sceneLog = []
+        announceLog = []
         recordedLook = s.look
         cursor.start()
         let area = screen.captureArea
@@ -277,6 +319,8 @@ public final class LiveSession: @unchecked Sendable {
         var project = EditProject(name: r.files.folder.deletingPathExtension().lastPathComponent, recording: info,
                                   look: recordedLook ?? s.look)
         project.sceneChanges = sceneLog
+        project.announcements = announceLog
+        announceLog = []
         sceneLog = []
         recordedLook = nil
         project.autoZoom(log)

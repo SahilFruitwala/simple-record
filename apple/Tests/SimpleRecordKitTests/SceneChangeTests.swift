@@ -154,3 +154,47 @@ final class ExtrasTests: XCTestCase {
         XCTAssertFalse(e.removeBackground)
     }
 }
+
+final class AnnounceTests: XCTestCase {
+    func testSlidesInHoldsAndSlidesOut() {
+        let at = { (t: Double) in Announcement.progress(start: 10, hideAt: nil, secs: 2, t: t) }
+        XCTAssertEqual(at(9), 0)
+        XCTAssertEqual(at(10 + announceAnimation / 2)!, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(at(11), 1)
+        XCTAssertNil(at(12 + announceAnimation))
+    }
+
+    func testStaysUntilHidden() {
+        XCTAssertEqual(Announcement.progress(start: 0, hideAt: nil, secs: nil, t: 3600), 1)
+        XCTAssertNil(Announcement.progress(start: 0, hideAt: 5, secs: nil, t: 5 + announceAnimation))
+        XCTAssertNil(Announcement.progress(start: 0, hideAt: 9, secs: 2, t: 2 + announceAnimation))
+    }
+
+    func testClockAndLayers() {
+        XCTAssertEqual(Announcement.clock(4.2), "0:05")
+        XCTAssertEqual(Announcement.clock(720), "12:00")
+        var a = Announcement()
+        a.title = "New video is out now"
+        a.subtitle = "Link below"
+        for style in AnnounceStyle.allCases {
+            a.style = style
+            let layers = a.layers(w: 1920, h: 1080, p: 1, remaining: nil)
+            XCTAssertEqual(layers.filter { if case .text = $0.content { true } else { false } }.count, 2)
+            for l in layers {
+                XCTAssertGreaterThanOrEqual(l.rect.x, -0.5)
+                XCTAssertLessThanOrEqual(l.rect.x + l.rect.w, 1920.5)
+            }
+        }
+        XCTAssertTrue(a.layers(w: 1920, h: 1080, p: 0, remaining: nil).isEmpty)
+    }
+
+    func testRecordedAnnouncementPlaysInEdit() {
+        let info = RecordingInfo(fps: 60, duration: 10, screenWidth: 1920, screenHeight: 1080)
+        var p = EditProject(name: "t", recording: info, look: Look())
+        var a = Announcement()
+        a.title = "Hi"
+        p.announcements = [ShownAnnouncement(announcement: a, start: 2, hideAt: 4)]
+        XCTAssertFalse(p.announcements[0].layers(at: 3, w: 1920, h: 1080).isEmpty)
+        XCTAssertTrue(p.announcements[0].layers(at: 6, w: 1920, h: 1080).isEmpty)
+    }
+}

@@ -165,6 +165,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     LookInspector(look: $model.settings.look, hasCamera: model.settings.camera, cameras: model.cameras,
                                   cameraID: $model.settings.cameraID, lockCanvas: model.status.recording)
+                    AnnouncePanel()
                     if !model.recentProjects.isEmpty {
                         InspectorSection("Recent") {
                             ForEach(model.recentProjects.prefix(5), id: \.self) { url in

@@ -193,8 +193,9 @@ public enum FrameDescriber {
         if let b = blendFrom {
             base = Frame.blend(b.project.frame(at: s, width: width, height: height), base, easeInOut(b.progress))
         }
-        let frame = base
+        var frame = base
             .adding(caption: project.caption(at: s), style: project.captionStyle, w: width, h: height)
+        for a in project.announcements { frame.layers += a.layers(at: s, w: width, h: height) }
         let s0 = max(0, s - shutter)
         let zc = motion.zoom.value(at: s), zo = motion.zoom.value(at: s0)
         var snap = RenderSnapshot(width: width, height: height, background: frame.background,

@@ -30,6 +30,20 @@ final class AppModel {
     }
 
     var status = LiveStatus()
+    /// The announcement being set up in the sidebar, remembered between launches.
+    var announcement: Announcement = {
+        guard let d = UserDefaults.standard.data(forKey: "announcement"),
+              let a = try? JSONDecoder().decode(Announcement.self, from: d) else {
+            var a = Announcement()
+            a.title = "New video is out now"
+            return a
+        }
+        return a
+    }() {
+        didSet {
+            if let d = try? JSONEncoder().encode(announcement) { UserDefaults.standard.set(d, forKey: "announcement") }
+        }
+    }
     /// Hear the microphone while recording. Not saved: it starts off, so
     /// the app never opens into speaker feedback.
     var listening = false {

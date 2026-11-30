@@ -79,6 +79,8 @@ public struct EditProject: Codable, Hashable, Sendable {
     public var blurRegions: [BlurRegion] = []
     public var captions: [Caption] = []
     public var captionStyle = CaptionStyle()
+    /// Announcements shown while recording.
+    public var announcements: [ShownAnnouncement] = []
 
     public init(name: String, recording: RecordingInfo, look: Look, zooms: [ZoomSegment] = []) {
         self.name = name
@@ -88,7 +90,7 @@ public struct EditProject: Codable, Hashable, Sendable {
         self.clips = [Clip(start: 0, end: recording.duration)]
     }
 
-    enum CodingKeys: String, CodingKey { case version, name, recording, look, zooms, clips, audio, sceneChanges, blurRegions, captions, captionStyle }
+    enum CodingKeys: String, CodingKey { case version, name, recording, look, zooms, clips, audio, sceneChanges, blurRegions, captions, captionStyle, announcements }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -103,6 +105,7 @@ public struct EditProject: Codable, Hashable, Sendable {
         blurRegions = c.decode(.blurRegions, or: [])
         captions = c.decode(.captions, or: [])
         captionStyle = c.decode(.captionStyle, or: CaptionStyle())
+        announcements = c.decode(.announcements, or: [])
         if clips.isEmpty { clips = [Clip(start: 0, end: recording.duration)] }
     }
 
