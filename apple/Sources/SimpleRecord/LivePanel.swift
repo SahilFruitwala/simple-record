@@ -16,7 +16,7 @@ struct LivePanel: View {
 
     var body: some View {
         @Bindable var model = model
-        InspectorSection("Live") {
+        InspectorSection("") {
             VStack(alignment: .leading, spacing: 12) {
                 stream
                 Divider()

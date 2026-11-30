@@ -22,25 +22,12 @@ struct EditorView: View {
             }
             .padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(LinearGradient(colors: [Color(white: 0.09), Color(white: 0.05)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea())
+            .background(Theme.stage.ignoresSafeArea())
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    SelectionInspector(model: model)
-                    LookInspector(look: model.binding(\.look, "Change Look"), hasCamera: model.project.recording.hasCamera,
-                                  cameraID: .constant(nil))
-                    AudioPanel(model: model)
-                    CaptionsPanel(model: model)
-                    BlurPanel(model: model)
-                    ExportPanel(model: model, settings: app.settings)
-                }
-                .padding(18)
-            }
-            .scrollIndicators(.never)
-            .frame(width: 300)
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .leading) { Divider().ignoresSafeArea() }
+            EditorInspector(model: model)
+                .frame(width: Theme.inspectorWidth)
+                .background(.ultraThinMaterial)
+                .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 1).ignoresSafeArea() }
         }
         .overlay(alignment: .top) {
             if let e = model.error {
@@ -497,7 +484,7 @@ struct AudioPanel: View {
     var body: some View {
         let rec = model.project.recording
         do {
-            InspectorSection("Sound") {
+            InspectorSection("") {
                 VStack(alignment: .leading, spacing: 12) {
                     if rec.micTrack != nil {
                         LabeledSlider(title: "Microphone", value: model.binding(\.audio.micVolume, "Microphone Volume"),
@@ -524,5 +511,79 @@ struct AudioPanel: View {
                 .controlSize(.small)
             }
         }
+    }
+}
+
+/// The editor's inspector pages.
+enum EditorTab: String, CaseIterable, Identifiable {
+    case selection, look, sound, captions, blur
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .selection: "Selection"
+        case .look: "Look"
+        case .sound: "Sound"
+        case .captions: "Captions"
+        case .blur: "Blur"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .selection: "cursorarrow.rays"
+        case .look: "paintpalette"
+        case .sound: "waveform"
+        case .captions: "captions.bubble"
+        case .blur: "eye.slash"
+        }
+    }
+}
+
+/// The editor's inspector: what's selected on the timeline, the look,
+/// sound, captions and blur, behind icon tabs. Export lives in the header.
+struct EditorInspector: View {
+    let model: EditorModel
+    @State private var tab: EditorTab = .look
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                InspectorTabBar(selection: $tab, symbol: \.symbol, name: \.name)
+                Text(tab.name)
+                    .font(.system(size: Theme.title, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    switch tab {
+                    case .selection:
+                        if model.selectedZoom == nil && model.selectedClip == nil {
+                            EmptyNote(symbol: "cursorarrow.click", text: "Click a clip or a zoom on the timeline to change it.")
+                        } else {
+                            SelectionInspector(model: model)
+                        }
+                    case .look:
+                        LookInspector(look: model.binding(\.look, "Change Look"), hasCamera: model.project.recording.hasCamera,
+                                      cameraID: .constant(nil))
+                    case .sound: AudioPanel(model: model)
+                    case .captions:
+                        if model.project.recording.micTrack == nil {
+                            EmptyNote(symbol: "mic.slash", text: "Captions come from the microphone, and this recording has none.")
+                        } else {
+                            CaptionsPanel(model: model)
+                        }
+                    case .blur: BlurPanel(model: model)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 24)
+                .id(tab)
+            }
+        }
+        // Picking something on the timeline shows its settings.
+        .onChange(of: model.selectedZoom) { _, z in if z != nil { tab = .selection } }
+        .onChange(of: model.selectedClip) { _, c in if c != nil { tab = .selection } }
     }
 }

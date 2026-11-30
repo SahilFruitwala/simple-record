@@ -8,7 +8,7 @@ struct BlurPanel: View {
     let model: EditorModel
 
     var body: some View {
-        InspectorSection("Blur") {
+        InspectorSection("") {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(model.project.blurRegions.sorted { $0.start < $1.start }) { b in
                     let on = model.selectedBlur == b.id
@@ -65,7 +65,7 @@ struct CaptionsPanel: View {
 
     var body: some View {
         if model.project.recording.micTrack != nil {
-            InspectorSection("Captions") {
+            InspectorSection("") {
                 VStack(alignment: .leading, spacing: 10) {
                     if let p = model.transcribing {
                         ProgressView("Listening on this Mac…", value: p).font(.caption)

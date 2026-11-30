@@ -6,19 +6,23 @@ struct ControlBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 18) {
+        // Three columns: sources, the record control in the middle, and what's captured.
+        HStack(spacing: 14) {
             SourceChips()
-            Spacer(minLength: 0)
-            if model.status.recording {
-                PauseButton(paused: model.status.paused) { model.togglePause() }
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 14) {
+                if model.status.recording {
+                    PauseButton(paused: model.status.paused) { model.togglePause() }
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                }
+                RecordButton(recording: model.status.recording) { model.toggleRecording() }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                Timecode(seconds: model.status.elapsed, recording: model.status.recording, paused: model.status.paused)
+                    .frame(width: 104, alignment: .leading)
             }
-            RecordButton(recording: model.status.recording) { model.toggleRecording() }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
-            Timecode(seconds: model.status.elapsed, recording: model.status.recording, paused: model.status.paused)
-                .frame(width: 112, alignment: .leading)
-            Spacer(minLength: 0)
-            OutputBadge()
+            .fixedSize()
+            CaptureTarget()
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
@@ -113,7 +117,7 @@ struct Timecode: View {
                 .font(.system(size: 17, weight: .medium, design: .monospaced))
                 .contentTransition(.numericText(countsDown: false))
                 .animation(.snappy(duration: 0.2), value: Int(seconds))
-                .foregroundStyle(recording ? .primary : .secondary)
+                .foregroundStyle(recording ? (paused ? Color.orange : Theme.tally) : Theme.muted)
         }
     }
 
@@ -196,27 +200,18 @@ struct Chip: View {
         Button {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { on.toggle() }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: on ? onSymbol : offSymbol)
-                    .contentTransition(.symbolEffect(.replace))
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 16)
-                Text(title).font(.system(size: 12, weight: .medium))
-            }
-            .foregroundStyle(on ? Color.primary : Color.secondary)
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(on ? Color.accentColor.opacity(0.24) : Color.white.opacity(hover ? 0.09 : 0.05))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(on ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.06))
-            }
-            .overlay(alignment: .bottom) {
-                if let level, on { LevelMeter(level: level) }
-            }
+            Image(systemName: on ? onSymbol : offSymbol)
+                .contentTransition(.symbolEffect(.replace))
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(on ? Theme.ink : Theme.muted)
+                .frame(width: 38, height: 32)
+                .background {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(on ? Color.accentColor.opacity(0.24) : (hover ? Theme.wellHover : Theme.well))
+                }
+                .overlay(alignment: .bottom) {
+                    if let level, on { LevelMeter(level: level) }
+                }
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -227,16 +222,79 @@ struct Chip: View {
     }
 }
 
-struct OutputBadge: View {
+/// What to record, and a menu to change it: a display, an area of it, or
+/// one window.
+struct CaptureTarget: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let s = model.settings
-        Text("\(s.fps) fps · \(s.look.scene.label) · \(s.look.canvas.label)")
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-            .contentTransition(.numericText())
-            .animation(.snappy, value: s.look.scene)
+        Menu {
+            Section("Display") {
+                if model.displays.count > 1 {
+                    ForEach(model.displays) { d in
+                        Button { pick(display: d.id) } label: {
+                            Label(d.name, systemImage: s.windowID == nil && s.region == nil && s.displayID == d.id ? "checkmark" : "display")
+                        }
+                    }
+                } else {
+                    Button { pick(display: nil) } label: {
+                        Label("Whole display", systemImage: s.windowID == nil && s.region == nil ? "checkmark" : "display")
+                    }
+                }
+                Button { model.chooseRegion() } label: {
+                    Label(s.region.map { "Area \($0.label)…" } ?? "Choose an area…",
+                          systemImage: s.windowID == nil && s.region != nil ? "checkmark" : "rectangle.dashed")
+                }
+            }
+            Section("Window") {
+                if model.windows.isEmpty {
+                    Text("No windows found")
+                } else {
+                    ForEach(model.windows) { w in
+                        Button { pick(window: w.id) } label: {
+                            Label(w.label, systemImage: s.windowID == w.id ? "checkmark" : "macwindow")
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label(label(s), systemImage: s.windowID != nil ? "macwindow" : s.region != nil ? "rectangle.dashed" : "display")
+                .font(.system(size: Theme.caption, weight: .medium))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 170)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .fixedSize()
+        .disabled(model.status.recording)
+        .help("What to record: a display, an area or a window")
+        .task { await model.refreshWindows() }
+        // Windows come and go: list them fresh when the pointer reaches the menu.
+        .onHover { if $0 { Task { await model.refreshWindows() } } }
+    }
+
+    private func label(_ s: RecorderSettings) -> String {
+        if let id = s.windowID {
+            return model.windows.first { $0.id == id }?.app ?? "One window"
+        }
+        if let r = s.region { return "Area \(r.label)" }
+        if model.displays.count > 1, let d = model.displays.first(where: { $0.id == s.displayID }) { return d.name }
+        return "Whole display"
+    }
+
+    private func pick(display: UInt32?) {
+        model.settings.windowID = nil
+        model.settings.region = nil
+        model.settings.displayID = display
+    }
+
+    private func pick(window: UInt32) {
+        model.settings.region = nil
+        model.settings.windowID = window
     }
 }
 
@@ -258,7 +316,7 @@ struct LevelMeter: View {
             }
         }
         .frame(height: 2.5)
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 7)
         .padding(.bottom, 3)
         .allowsHitTesting(false)
         .accessibilityHidden(true)

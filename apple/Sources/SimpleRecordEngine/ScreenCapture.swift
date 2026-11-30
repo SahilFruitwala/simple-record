@@ -66,7 +66,9 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let me = ProcessInfo.processInfo.processIdentifier
         return content.windows
             .filter { $0.windowLayer == 0 && $0.frame.width > 80 && $0.frame.height > 60
-                && $0.owningApplication?.processID != me && $0.owningApplication != nil }
+                && $0.owningApplication?.processID != me && $0.owningApplication != nil
+                // Only apps with a Dock icon: no system helpers or agents.
+                && NSRunningApplication(processIdentifier: $0.owningApplication!.processID)?.activationPolicy == .regular }
             .map { WindowInfo(id: $0.windowID, app: $0.owningApplication?.applicationName ?? "", title: $0.title ?? "") }
             .sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
     }

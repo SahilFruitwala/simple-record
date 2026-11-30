@@ -178,37 +178,12 @@ struct ContentView: View {
             }
             .padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(LinearGradient(colors: [Color(white: 0.09), Color(white: 0.05)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea())
+            .background(Theme.stage.ignoresSafeArea())
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    StudioPanel()
-                    LookInspector(look: model.studio ? $model.nextLook : $model.settings.look, hasCamera: model.settings.camera, cameras: model.cameras,
-                                  cameraID: $model.settings.cameraID, lockCanvas: model.status.recording,
-                                  feeds: model.feedChoices)
-                    AnnouncePanel()
-                    LivePanel()
-                    if !model.recentProjects.isEmpty {
-                        InspectorSection("Recent") {
-                            ForEach(model.recentProjects.prefix(5), id: \.self) { url in
-                                Button { openWindow(id: "editor", value: url) } label: {
-                                    Label(url.deletingPathExtension().lastPathComponent, systemImage: "film")
-                                        .lineLimit(1)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                .padding(18)
-            }
-            .scrollIndicators(.never)
-            .frame(width: 320)
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .leading) { Divider().ignoresSafeArea() }
+            RecorderInspector()
+                .frame(width: Theme.inspectorWidth)
+                .background(.ultraThinMaterial)
+                .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 1).ignoresSafeArea() }
         }
         .overlay(alignment: .top) {
             if let e = model.error {
@@ -239,5 +214,55 @@ struct ErrorBanner: View {
         .padding(.vertical, 9)
         .background(.regularMaterial, in: Capsule())
         .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+    }
+}
+
+/// The recorder's inspector: five pages behind icon tabs, so the controls
+/// for one job are together and the rest are out of the way.
+struct RecorderInspector: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("recorderTab") private var tab: RecorderTab = .scene
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                InspectorTabBar(selection: $tab, symbol: \.symbol, name: \.name)
+                Text(tab.name)
+                    .font(.system(size: Theme.title, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                    .contentTransition(.opacity)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    switch tab {
+                    case .scene:
+                        inspector([.scene])
+                        StudioPanel()
+                    case .camera: inspector([.camera])
+                    case .style: inspector([.style])
+                    case .layers:
+                        inspector([.layers])
+                        AnnouncePanel()
+                    case .live: LivePanel()
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 24)
+                .id(tab)
+            }
+            .scrollIndicators(.automatic)
+        }
+    }
+
+    private func inspector(_ pages: Set<LookPage>) -> some View {
+        @Bindable var model = model
+        return LookInspector(look: model.studio ? $model.nextLook : $model.settings.look,
+                             hasCamera: model.settings.camera, cameras: model.cameras,
+                             cameraID: $model.settings.cameraID, lockCanvas: model.status.recording,
+                             feeds: model.feedChoices, pages: pages)
     }
 }

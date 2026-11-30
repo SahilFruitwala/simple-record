@@ -17,30 +17,60 @@ struct LookInspector: View {
     /// Extra cameras and displays that can be layers (the recorder only).
     var feeds: [FeedChoice] = []
 
+    /// Which parts to show (all, by default).
+    var pages: Set<LookPage> = Set(LookPage.allCases)
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            InspectorSection("Layout") { SceneGallery(look: $look) }
-            InspectorSection("Frame") { CanvasPicker(look: $look).disabled(lockCanvas) }
-            if hasCamera && look.scene.usesCamera {
-                InspectorSection("Camera") { CameraControls(pip: $look.pip, hasPip: look.scene.hasPip, cameras: cameras, cameraID: $cameraID) }
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-            }
-            InspectorSection("Style") {
-                VStack(alignment: .leading, spacing: 12) {
-                    StyleControls(background: $look.background, scene: look.scene)
-                    if look.scene.usesScreenLayer {
-                        DevicePicker(device: $look.device)
-                    }
+        VStack(alignment: .leading, spacing: 24) {
+            if pages.contains(.scene) {
+                InspectorSection("Layout") { SceneGallery(look: $look) }
+                InspectorSection("Frame shape") { CanvasPicker(look: $look).disabled(lockCanvas) }
+                if look.scene.usesScreenLayer {
+                    InspectorSection("Screen frame") { DevicePicker(device: $look.device) }
                 }
             }
-            InspectorSection("Layers") { OverlayControls(overlays: $look.overlays, feeds: feeds) }
-            InspectorSection("Pointer") { CursorControls(cursor: $look.cursor) }
-            InspectorSection("Motion") {
-                LabeledSlider(title: "Motion blur", value: $look.shutterAngle, range: 0...360, format: .degrees)
-                    .controlSize(.small)
+            if pages.contains(.camera) {
+                if hasCamera && look.scene.usesCamera {
+                    InspectorSection(pages.count == 1 ? "" : "Camera") {
+                        CameraControls(pip: $look.pip, hasPip: look.scene.hasPip, cameras: cameras, cameraID: $cameraID)
+                    }
+                } else if pages.count == 1 {
+                    EmptyNote(symbol: "video.slash",
+                              text: hasCamera ? "This layout doesn't show the camera. Pick one with a camera in Scene."
+                                              : "Turn the camera on in the bar under the preview.")
+                }
+            }
+            if pages.contains(.style) {
+                InspectorSection("Background") { StyleControls(background: $look.background, scene: look.scene) }
+                InspectorSection("Pointer") { CursorControls(cursor: $look.cursor) }
+                InspectorSection("Motion") {
+                    LabeledSlider(title: "Motion blur", value: $look.shutterAngle, range: 0...360, format: .degrees)
+                        .controlSize(.small)
+                }
+            }
+            if pages.contains(.layers) {
+                InspectorSection(pages.count == 1 ? "" : "Layers") { OverlayControls(overlays: $look.overlays, feeds: feeds) }
             }
         }
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: look.scene)
+    }
+}
+
+/// Parts of the look inspector.
+enum LookPage: CaseIterable { case scene, camera, style, layers }
+
+/// What an empty page says, and where to go instead.
+struct EmptyNote: View {
+    let symbol: String
+    let text: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 22, weight: .light)).foregroundStyle(Theme.muted)
+            Text(text).font(.system(size: Theme.body)).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 40)
     }
 }
 
@@ -60,10 +90,11 @@ struct InspectorSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title.uppercased())
-                .font(.system(size: 10.5, weight: .semibold))
-                .tracking(0.8)
-                .foregroundStyle(.secondary)
+            if !title.isEmpty {
+                Text(title)
+                    .font(.system(size: Theme.body, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+            }
             content
         }
     }
@@ -83,7 +114,7 @@ struct SceneGallery: View {
                     withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { look.choose(scene) }
                 } label: {
                     VStack(spacing: 6) {
-                        SceneMiniature(scene: scene, look: look).frame(height: 44)
+                        SceneMiniature(scene: scene, look: look, highlight: selected).frame(height: 44)
                         Text(scene.label)
                             .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
                             .foregroundStyle(selected ? Color.primary : Color.secondary)
@@ -94,12 +125,11 @@ struct SceneGallery: View {
                     }
                     .padding(6)
                     .background {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.035))
                         if selected {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.accentColor.opacity(0.18))
+                                .fill(Color.white.opacity(0.07))
                                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1.5))
+                                    .strokeBorder(Color.accentColor, lineWidth: 1.5))
                                 .matchedGeometryEffect(id: "selection", in: selection)
                         }
                     }
@@ -116,20 +146,21 @@ struct SceneGallery: View {
 struct SceneMiniature: View {
     let scene: SceneTemplate
     let look: Look
+    /// The chosen layout shows the camera in the accent colour.
+    var highlight = false
 
     var body: some View {
         GeometryReader { geo in
             let size = fit(scene.suggestedCanvas?.aspect ?? 16.0 / 10.0, geo.size)
             let frame = miniFrame(size)
             ZStack(alignment: .topLeading) {
-                LinearGradient(colors: [Color(look.background.top), Color(look.background.bottom)],
-                               startPoint: .top, endPoint: .bottom)
+                Color.white.opacity(0.06)
                 ForEach(Array(frame.layers.enumerated()), id: \.offset) { _, layer in
                     let r = layer.rect
                     RoundedRectangle(cornerRadius: max(layer.style.radius(r.w, r.h), layer.style.shape == .rect ? 0 : 1.5),
                                      style: .continuous)
-                        .fill(layer.content == .screen ? AnyShapeStyle(Color.white.opacity(0.85).gradient)
-                                                       : AnyShapeStyle(Color.accentColor.gradient))
+                        .fill(layer.content == .screen ? AnyShapeStyle(Color.white.opacity(highlight ? 0.72 : 0.5))
+                                                       : AnyShapeStyle(highlight ? Color.accentColor : Color.white.opacity(0.26)))
                         .frame(width: r.w, height: r.h)
                         .offset(x: r.x, y: r.y)
                         .shadow(color: .black.opacity(0.3 * layer.style.shadow), radius: 1.5, y: 0.5)
@@ -191,8 +222,7 @@ struct CameraControls: View {
                             Image(systemName: shape.symbol)
                                 .font(.system(size: 14))
                                 .frame(maxWidth: .infinity, minHeight: 28)
-                                .background(on ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.05),
-                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .selectionWell(on)
                         }
                         .buttonStyle(.plain)
                         .help(shape.label)
@@ -223,12 +253,14 @@ struct CameraEffectsControls: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Remove background")
                     Text("Cuts you out of your room, no green screen").font(.caption).foregroundStyle(.secondary)
+                    Button("Or use macOS video effects") {
+                        AVCaptureDevice.showSystemUserInterface(.videoEffects)
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .help("Portrait blur, Studio Light and background replacement from macOS, applied to the camera itself")
                 }
             }
-            Button("macOS Video Effects…") {
-                AVCaptureDevice.showSystemUserInterface(.videoEffects)
-            }
-            .help("Portrait blur, Studio Light and background replacement from macOS, applied to the camera itself")
             Toggle("Green screen", isOn: $effects.chromaKey)
             if effects.chromaKey {
                 HStack {
@@ -282,7 +314,7 @@ struct StyleControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 30), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: Background.presets.count), spacing: 8) {
                 ForEach(Background.presets.indices, id: \.self) { i in
                     let (name, preset) = Background.presets[i]
                     let on = background.top == preset.top && background.bottom == preset.bottom && background.imagePath == nil
@@ -295,7 +327,7 @@ struct StyleControls: View {
                     } label: {
                         Circle()
                             .fill(LinearGradient(colors: [Color(preset.top), Color(preset.bottom)], startPoint: .top, endPoint: .bottom))
-                            .frame(width: 26, height: 26)
+                            .frame(width: 24, height: 24)
                             .overlay(Circle().strokeBorder(.white.opacity(on ? 0.95 : 0.15), lineWidth: on ? 2 : 1))
                             .scaleEffect(on ? 1.1 : 1)
                     }
@@ -445,8 +477,7 @@ struct PlacementPicker: View {
                     Image(systemName: symbol)
                         .font(.system(size: 12, weight: .medium))
                         .frame(maxWidth: .infinity, minHeight: 24)
-                        .background(on ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.05),
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .selectionWell(on)
                 }
                 .buttonStyle(.plain)
                 .help(label)
@@ -461,7 +492,6 @@ struct DevicePicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Frame").font(.callout)
             HStack(spacing: 6) {
                 ForEach(DeviceFrame.allCases) { d in
                     let on = device == d
@@ -473,13 +503,23 @@ struct DevicePicker: View {
                             Text(d.label).font(.system(size: 9.5))
                         }
                         .frame(maxWidth: .infinity, minHeight: 38)
-                        .background(on ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.05),
-                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .selectionWell(on)
                     }
                     .buttonStyle(.plain)
                     .help(d.label)
                 }
             }
         }
+    }
+}
+
+extension View {
+    /// The one look for a chosen option among several: a lifted well with
+    /// an accent outline (layout tiles use the same).
+    func selectionWell(_ on: Bool, radius: CGFloat = 7) -> some View {
+        background(on ? Color.white.opacity(0.1) : Theme.well, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay {
+                if on { RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 1.5) }
+            }
     }
 }

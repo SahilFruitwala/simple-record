@@ -20,6 +20,12 @@ struct OverlayControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if overlays.isEmpty {
+                Text("Put text, a logo, a video, another camera or a web page over the scene.")
+                    .font(.system(size: Theme.body))
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(overlays.indices.reversed(), id: \.self) { i in
                 row(i)
                 if selected == overlays[i].id {

@@ -9,7 +9,7 @@ struct AnnouncePanel: View {
 
     var body: some View {
         @Bindable var model = model
-        InspectorSection("Announce") {
+        InspectorSection("Announcements") {
             VStack(alignment: .leading, spacing: 10) {
                 Picker("Style", selection: $model.announcement.style) {
                     ForEach(AnnounceStyle.allCases) { Text($0.label).tag($0) }
@@ -43,14 +43,17 @@ struct AnnouncePanel: View {
                     Spacer()
                     ColorPicker("", selection: $model.announcement.accent.color, supportsOpacity: false).labelsHidden()
                 }
-                Toggle(model.announcement.kind == .countdown ? "Count down from" : "Hide after",
-                       isOn: Binding(get: { model.announcement.secs != nil },
-                                     set: { model.announcement.secs = $0 ? 5 : nil }))
-                    .disabled(model.announcement.kind == .countdown && model.announcement.secs != nil)
-                if let secs = model.announcement.secs {
-                    Stepper(value: Binding(get: { secs }, set: { model.announcement.secs = max(1, $0) }),
-                            in: 1...3600, step: secs >= 60 ? 30 : 1) {
-                        Text(Announcement.clock(secs)).monospacedDigit()
+                HStack {
+                    Toggle(model.announcement.kind == .countdown ? "Count down from" : "Hide after",
+                           isOn: Binding(get: { model.announcement.secs != nil },
+                                         set: { model.announcement.secs = $0 ? 5 : nil }))
+                        .disabled(model.announcement.kind == .countdown && model.announcement.secs != nil)
+                    Spacer()
+                    if let secs = model.announcement.secs {
+                        Text(Announcement.clock(secs)).monospacedDigit().foregroundStyle(Theme.muted)
+                        Stepper("", value: Binding(get: { secs }, set: { model.announcement.secs = max(1, $0) }),
+                                in: 1...3600, step: secs >= 60 ? 30 : 1)
+                            .labelsHidden()
                     }
                 }
                 HStack {
