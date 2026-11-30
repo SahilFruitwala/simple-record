@@ -47,6 +47,17 @@ implemented and unit- or probe-tested; nothing here replaces trying both apps on
 | CLI | `record`, `stop`, `pause`, `resume`, `save-replay`, `devices`, `permissions`, `stream-key`, `doctor`, `play`, `probe` | Medium | Only if you script it |
 | Doctor report | Hardware, permissions, encoders, devices, disk | Small | Support |
 | Synthetic test source, probe | For self-tests without permissions | Small | Development only |
+| More global shortcuts | Record, pause, save replay, go live, next scene, previous scene, studio transition | Small: Swift has record and pause only (save replay is a menu shortcut, so only while the app is in front) | If you drive scenes or streams from the keyboard |
+| Transition styles | Cut, fade or move, with a duration in ms | Small: Swift always glides at a fixed duration | Nice to have |
+| Camera resolution | 720p, 1080p, 4K | Small: Swift uses the `.high` preset | If you want a 4K camera |
+| Record one app | Every window of one app on the display, and nothing else | Small: `SCContentFilter(display:including:)` | Nice to have |
+| Show SimpleRecord in captures | Leave its own windows in (for demos) | Small: Swift always leaves the app out | Rarely |
+| Menu bar timer | Red icon with the elapsed time while recording | Small: Swift switches the icon only | Convenience |
+| Microphone by name | Finds the mic again by name if its ID changes | Small | Edge case (some USB mics) |
+| Replay memory use | Shows seconds held and memory used | Small | No |
+
+The last eight rows came from a second pass over every Rust module (settings, shortcuts,
+UI, menu bar, controls, dock, player) on 2026-11-30.
 
 ## Before removing the Rust app
 
