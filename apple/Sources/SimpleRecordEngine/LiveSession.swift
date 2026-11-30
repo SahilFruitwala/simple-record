@@ -28,6 +28,8 @@ public struct LiveStatus: Sendable, Equatable {
     public var elapsed: Double = 0
     public var previewWidth = 0
     public var previewHeight = 0
+
+    public init() {}
 }
 
 /// Before and during a recording: runs the screen and camera, shows the
