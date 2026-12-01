@@ -2,6 +2,7 @@ import AppKit
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
+import SimpleRecordKit
 
 /// A display, as offered in the app.
 /// A window that can be recorded.
