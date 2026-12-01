@@ -11,6 +11,8 @@ final class LiveEncoder: @unchecked Sendable {
     let height: Int
     let bitrate: Int
     let keyframe: Double
+    /// The bitrate now (lowered from `bitrate` while the network is slow).
+    private(set) var current: Int
     private var session: VTCompressionSession?
     /// Each encoded frame (on a VideoToolbox thread).
     var onSample: ((CMSampleBuffer) -> Void)?
@@ -20,6 +22,7 @@ final class LiveEncoder: @unchecked Sendable {
         self.height = height
         self.bitrate = bitrate
         self.keyframe = keyframeSeconds
+        current = bitrate
         var s: VTCompressionSession?
         let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
         let status = VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
@@ -39,6 +42,14 @@ final class LiveEncoder: @unchecked Sendable {
         set(kVTCompressionPropertyKey_MaxKeyFrameInterval, Int(Double(fps) * keyframeSeconds))
         VTCompressionSessionPrepareToEncodeFrames(s)
         session = s
+    }
+
+    /// Changes the bitrate without restarting the encode.
+    func setBitrate(_ b: Int) {
+        guard let session, b != current else { return }
+        current = b
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: b as CFTypeRef)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: [b / 8 * 3 / 2, 1] as CFArray)
     }
 
     func encode(_ pb: CVPixelBuffer, at time: CMTime) {

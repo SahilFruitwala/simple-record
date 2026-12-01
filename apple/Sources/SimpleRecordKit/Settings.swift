@@ -178,6 +178,8 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public var appAudio = AppAudio()
     /// Show the floating recording controls while recording.
     public var recordingControls = true
+    /// How many bits the recording spends (the raw screen and camera files).
+    public var quality: RecordingQuality = .high
     /// The microphone's name, to find it again if its ID changes (some USB mics).
     public var microphoneName: String?
     public var camera = true
@@ -203,7 +205,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, micFilters, appAudio, recordingControls, camera, cameraID
+        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, micFilters, appAudio, recordingControls, quality, camera, cameraID
         case displayID, windowID, region, outputFolder, lowPowerPreview, hotkeys
         case microphoneName, cameraResolution, appBundleID, showSelf
     }
@@ -222,6 +224,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         micFilters = c.decode(.micFilters, or: d.micFilters)
         appAudio = c.decode(.appAudio, or: d.appAudio)
         recordingControls = c.decode(.recordingControls, or: d.recordingControls)
+        quality = c.decode(.quality, or: d.quality)
         camera = c.decode(.camera, or: d.camera)
         cameraID = c.decode(.cameraID, or: nil)
         displayID = c.decode(.displayID, or: nil)
@@ -372,5 +375,59 @@ public struct AppAudio: Codable, Hashable, Sendable {
         case .only: names(bundleID)
         case .except: !names(bundleID)
         }
+    }
+}
+
+/// Another place to stream to, besides the main one. Its key is in the
+/// keychain under its address.
+public struct StreamDestination: Codable, Hashable, Identifiable, Sendable {
+    public var id = UUID()
+    public var url: String
+    public var enabled = true
+
+    public init(url: String = "rtmp://", enabled: Bool = true) {
+        self.url = url
+        self.enabled = enabled
+    }
+
+    public var isSRT: Bool { url.lowercased().hasPrefix("srt://") }
+
+    /// The service's host, for messages.
+    public var label: String { URL(string: url)?.host ?? url }
+}
+
+/// How many bits a recording spends. The screen is recorded at its native
+/// resolution, so these keep fine text sharp when zoomed in later.
+public enum RecordingQuality: String, Codable, CaseIterable, Identifiable, Sendable {
+    case standard, high, max
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .standard: "Standard"
+        case .high: "High"
+        case .max: "Max"
+        }
+    }
+    public var summary: String {
+        switch self {
+        case .standard: "Smaller files; fine for talking and slow screens"
+        case .high: "Sharp text and smooth motion"
+        case .max: "Keeps fast motion and fine text sharpest, at about twice the size of High"
+        }
+    }
+    /// Bitrate relative to High.
+    public var factor: Double {
+        switch self {
+        case .standard: 0.6
+        case .high: 1
+        case .max: 2
+        }
+    }
+
+    /// The screen file's bitrate in megabits per second for a `width` x
+    /// `height` picture at `fps`.
+    public func screenMegabits(width: Int, height: Int, fps: Int) -> Double {
+        let high = Double(width * height) / 1_000_000 * Double(fps) / 60 * 8
+        return (high * factor).clamped(12, 240)
     }
 }

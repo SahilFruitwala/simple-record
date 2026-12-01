@@ -76,6 +76,13 @@ public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
         push(Tag(type: 8, ts: ts, body: FLV.audio(p.data), key: false))
     }
 
+    public var backlog: Double {
+        lock.withLock {
+            guard let first = queue.first, let last = queue.last, last.ts > first.ts else { return 0 }
+            return Double(last.ts - first.ts) / 1000
+        }
+    }
+
     private func push(_ t: Tag) {
         lock.lock()
         // More than three seconds queued: the network isn't keeping up.

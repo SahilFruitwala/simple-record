@@ -277,52 +277,66 @@ public final class LiveSession: @unchecked Sendable {
         didSet { if !replayEnabled { replay.clear() } }
     }
     private let outputLock = NSLock()
-    private var stream: LiveStreamOutput?
+    private var streams: [LiveStreamOutput] = []
     private var liveAudio: LiveAudio?
 
-    /// Starts streaming to `url` with `key`; `onState` reports how it goes
-    /// (on any thread).
-    @MainActor
-    public func startStream(url: String, key: String, bitrate: Int = 6_000_000,
-                            onState: @escaping @Sendable (RTMPOutput.State) -> Void) throws {
-        let out: LiveStreamOutput
+    /// An output for `url` (rtmp://, rtmps:// or srt://).
+    static func output(url: String, key: String) throws -> LiveStreamOutput {
         if url.lowercased().hasPrefix("srt://") {
             switch SRTURL.parse(url, key: key) {
-            case .success(let u): out = SRTOutput(url: u)
+            case .success(let u): return SRTOutput(url: u)
             case .failure(.noPort): throw EngineError("An SRT address needs a port (srt://host:port)")
             case .failure(.badValue(let what)): throw EngineError("Check the SRT \(what)")
             case .failure: throw EngineError("Not an srt:// address")
             }
         } else if let r = RTMPOutput(url: url, key: key) {
-            out = r
-        } else {
-            throw EngineError("Use an rtmp://, rtmps:// or srt:// address")
+            return r
         }
-        let audio = try LiveAudio()
-        audio.onPacket = { [weak out] p in out?.audio(p) }
-        out.onState = onState
-        outputLock.withLock { stream = out; liveAudio = audio }
-        out.start()
-        startLive(bitrate: bitrate)
+        throw EngineError("Use an rtmp://, rtmps:// or srt:// address")
+    }
+
+    /// Starts streaming to every destination from one encode; `onState`
+    /// reports how each goes, by its index (on any thread).
+    @MainActor
+    public func startStream(to destinations: [(url: String, key: String)], audioBitrate: Int = 160_000,
+                            onState: @escaping @Sendable (Int, RTMPOutput.State) -> Void) throws {
+        guard !destinations.isEmpty else { throw EngineError("No stream destination") }
+        let outs = try destinations.map { try Self.output(url: $0.url, key: $0.key) }
+        let audio = try LiveAudio(bitrate: audioBitrate)
+        audio.onPacket = { p in for o in outs { o.audio(p) } }
+        for (i, o) in outs.enumerated() { o.onState = { onState(i, $0) } }
+        outputLock.withLock { streams = outs; liveAudio = audio }
+        for o in outs { o.start() }
+        startLive()
+    }
+
+    /// Starts streaming to `url` with `key`.
+    @MainActor
+    public func startStream(url: String, key: String, onState: @escaping @Sendable (RTMPOutput.State) -> Void) throws {
+        try startStream(to: [(url, key)]) { _, s in onState(s) }
     }
 
     @MainActor
     public func stopStream() {
-        let out = outputLock.withLock { () -> LiveStreamOutput? in
-            let s = stream
-            stream = nil
+        let outs = outputLock.withLock { () -> [LiveStreamOutput] in
+            let s = streams
+            streams = []
             liveAudio = nil
             return s
         }
-        out?.stop()
+        for o in outs { o.stop() }
         if !replayEnabled { stopLive() }
     }
 
-    public var streaming: Bool { outputLock.withLock { stream != nil } }
+    public var streaming: Bool { outputLock.withLock { !streams.isEmpty } }
+
+    /// The live encode's bitrate now (lower than set while auto bitrate backs off).
+    public var liveBitrateNow: Int { outputLock.withLock { liveBitrateCopy } }
+    private var liveBitrateCopy = 0
 
     private func liveVideo(_ sb: CMSampleBuffer) {
         if replayEnabled { replay.video(sb) }
-        outputLock.withLock { stream }?.video(sb)
+        for o in outputLock.withLock({ streams }) { o.video(sb) }
     }
 
     private func liveAudioIn(_ sb: CMSampleBuffer, kind: ScreenCapture.AudioKind) {
@@ -336,13 +350,40 @@ public final class LiveSession: @unchecked Sendable {
     private var liveBitrate = 6_000_000
     private var liveLongSide = 1920
     private var liveKeyframe = 2.0
+    /// Lower the bitrate while the network can't keep up, and raise it again.
+    private var liveAuto = false
+    private var liveTicks = 0
+    private var calmChecks = 0
 
     /// Changes the live encode (restarts it at the next frame if running).
     @MainActor
-    public func setLiveEncode(bitrate: Int, longSide: Int, keyframeSeconds: Double) {
+    public func setLiveEncode(bitrate: Int, longSide: Int, keyframeSeconds: Double, autoBitrate: Bool = false) {
         renderQueue.async { [self] in
-            liveBitrate = bitrate; liveLongSide = longSide; liveKeyframe = keyframeSeconds
+            liveBitrate = bitrate; liveLongSide = longSide; liveKeyframe = keyframeSeconds; liveAuto = autoBitrate
         }
+    }
+
+    /// Every two seconds: a backlog over a second lowers the bitrate by a
+    /// quarter (to a quarter of the set one at least); ten calm seconds
+    /// raise it a tenth, up to the set one (render queue).
+    private func adaptBitrate(_ encoder: LiveEncoder, fps: Int) {
+        liveTicks += 1
+        guard liveTicks % max(fps * 2, 1) == 0 else { return }
+        var b = encoder.current
+        if liveAuto {
+            let backlog = outputLock.withLock { streams }.map { $0.backlog }.max() ?? 0
+            if backlog > 1 {
+                b = max(b * 3 / 4, liveBitrate / 4)
+                calmChecks = 0
+            } else if backlog < 0.25 {
+                calmChecks += 1
+                if calmChecks >= 5 { b = min(b * 11 / 10, liveBitrate); calmChecks = 0 }
+            }
+        } else {
+            b = liveBitrate
+        }
+        encoder.setBitrate(b)
+        outputLock.withLock { liveBitrateCopy = encoder.current }
     }
 
     @MainActor
@@ -391,6 +432,7 @@ public final class LiveSession: @unchecked Sendable {
                 livePool = metal.makePool(width: w, height: h)
             }
             guard let encoder = liveEncoder, let pool = livePool else { return }
+            adaptBitrate(encoder, fps: fps)
             var out: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out)
             guard let out else { return }
@@ -492,7 +534,7 @@ public final class LiveSession: @unchecked Sendable {
         let r = try RawRecorder(files: files, fps: s.fps, screenSize: (screenSize.0 & ~1, screenSize.1 & ~1),
                                 cameraSize: camSize, systemAudio: s.systemAudio, microphone: s.microphone,
                                 firstScreen: screenFrame.value, firstCamera: s.camera ? cameraFrame.value : nil,
-                                feedSizes: feeds.frameSizes())
+                                feedSizes: feeds.frameSizes(), quality: s.quality)
         recorder = r
         Log.record.info("Recording \(files.folder.lastPathComponent, privacy: .public): screen \(screenSize.0)x\(screenSize.1), camera \(camSize != nil), \(s.fps) fps")
         cursorLog = []

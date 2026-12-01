@@ -1,4 +1,5 @@
 import SimpleRecordEngine
+import SimpleRecordKit
 import SwiftUI
 
 /// Live outputs: streaming over RTMP and the replay buffer. Both send what
@@ -86,12 +87,42 @@ struct LivePanel: View {
                             .frame(width: 70).multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
                         Text("kbps").foregroundStyle(.secondary)
                     }
+                    Toggle("Lower it when the network is slow", isOn: $model.autoBitrate)
+                        .help("Backs off while the connection can't keep up, then climbs back to the bitrate above")
+                    if live && model.autoBitrate {
+                        TimelineView(.periodic(from: .now, by: 2)) { _ in
+                            Text("Sending at \(model.session.liveBitrateNow / 1000) kbps")
+                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                    }
+                    Picker("Audio", selection: $model.streamAudioKbps) {
+                        ForEach([96, 128, 160, 192, 256, 320], id: \.self) { Text("\($0) kbps").tag($0) }
+                    }
+                    .disabled(live)
                     Picker("Keyframes every", selection: $model.keyframeSeconds) {
                         Text("1 s").tag(1.0)
                         Text("2 s").tag(2.0)
                         Text("4 s").tag(4.0)
                     }
                     Text("Twitch: up to 6000 kbps, keyframes every 2 s. YouTube 1080p: 4500 to 9000 kbps.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.top, 4)
+            }
+            .font(.callout)
+            DisclosureGroup("Also stream to (\(model.extraDestinations.filter(\.enabled).count))") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach($model.extraDestinations) { $d in
+                        ExtraDestinationRow(destination: $d, state: model.extraStates[d.id]) {
+                            model.extraDestinations.removeAll { $0.id == d.id }
+                        }
+                        .disabled(live)
+                    }
+                    Button("Add Destination", systemImage: "plus") {
+                        model.extraDestinations.append(StreamDestination())
+                    }
+                    .disabled(live)
+                    Text("Every destination gets the same picture and sound, from one encode.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(.top, 4)
@@ -155,6 +186,45 @@ struct LivePanel: View {
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+}
+
+/// One extra destination: its address, key (kept in the keychain), on or
+/// off, and how it is doing while live.
+struct ExtraDestinationRow: View {
+    @Binding var destination: StreamDestination
+    var state: RTMPOutput.State?
+    var remove: () -> Void
+    @State private var key = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Toggle("", isOn: $destination.enabled).labelsHidden().toggleStyle(.checkbox)
+                TextField("rtmp://, rtmps:// or srt://", text: $destination.url).textFieldStyle(.roundedBorder)
+                Button(action: remove) { Image(systemName: "minus.circle") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help("Remove this destination")
+            }
+            HStack(spacing: 6) {
+                SecureField(destination.isSRT ? "Stream ID" : "Stream key", text: $key)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { Keychain.set(key, for: destination.url) }
+                    .onChange(of: key) { _, k in Keychain.set(k, for: destination.url) }
+                if let state { stateLabel(state) }
+            }
+        }
+        .onAppear { key = Keychain.get(destination.url) ?? "" }
+        .onChange(of: destination.url) { _, url in key = Keychain.get(url) ?? "" }
+    }
+
+    @ViewBuilder private func stateLabel(_ s: RTMPOutput.State) -> some View {
+        switch s {
+        case .live: Image(systemName: "circle.fill").foregroundStyle(.red).help("Live")
+        case .connecting, .reconnecting: Image(systemName: "circle.dotted").foregroundStyle(.secondary).help("Connecting")
+        case .failed(let why): Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow).help(why)
+        case .stopped: EmptyView()
         }
     }
 }

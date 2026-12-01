@@ -32,7 +32,7 @@ final class RawRecorder: @unchecked Sendable {
 
     init(files: ProjectFiles, fps: Int, screenSize: (Int, Int), cameraSize: (Int, Int)?, systemAudio: Bool,
          microphone: Bool, firstScreen: CVPixelBuffer?, firstCamera: CVPixelBuffer?,
-         feedSizes: [String: (Int, Int)] = [:]) throws {
+         feedSizes: [String: (Int, Int)] = [:], quality: RecordingQuality = .high) throws {
         self.files = files
         self.fps = fps
         try files.create()
@@ -44,11 +44,11 @@ final class RawRecorder: @unchecked Sendable {
 
         let (sw, sh) = screenSize
         // Plenty for text to stay crisp when zoomed in later.
-        let mbps = Double(sw * sh) / 1_000_000 * Double(fps) / 60 * 8
         screen = try MovieWriter(url: files.screen, width: sw, height: sh, fps: fps, codec: .hevc,
-                                 megabits: mbps.clamped(20, 120), audioTracks: tracks)
+                                 megabits: quality.screenMegabits(width: sw, height: sh, fps: fps), audioTracks: tracks)
         if let cs = cameraSize {
-            camera = try MovieWriter(url: files.camera, width: cs.0, height: cs.1, fps: fps, codec: .hevc, megabits: 16)
+            camera = try MovieWriter(url: files.camera, width: cs.0, height: cs.1, fps: fps, codec: .hevc,
+                                     megabits: 16 * quality.factor)
         } else {
             camera = nil
         }

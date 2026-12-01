@@ -422,34 +422,80 @@ final class AppModel {
         didSet { UserDefaults.standard.set(keyframeSeconds, forKey: "keyframeSeconds"); applyLiveEncode() }
     }
 
+    /// Lower the bitrate while the network can't keep up.
+    var autoBitrate: Bool = UserDefaults.standard.object(forKey: "autoBitrate") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoBitrate, forKey: "autoBitrate"); applyLiveEncode() }
+    }
+    /// AAC bitrate of the stream's sound, in kbps.
+    var streamAudioKbps: Int = UserDefaults.standard.object(forKey: "streamAudioKbps") as? Int ?? 160 {
+        didSet { UserDefaults.standard.set(streamAudioKbps, forKey: "streamAudioKbps") }
+    }
+    /// More places to stream to at the same time, from the same encode.
+    var extraDestinations: [StreamDestination] = {
+        guard let d = UserDefaults.standard.data(forKey: "extraDestinations"),
+              let v = try? JSONDecoder().decode([StreamDestination].self, from: d) else { return [] }
+        return v
+    }() {
+        didSet {
+            if let d = try? JSONEncoder().encode(extraDestinations) { UserDefaults.standard.set(d, forKey: "extraDestinations") }
+        }
+    }
+    /// How each extra destination is doing, while streaming.
+    var extraStates: [UUID: RTMPOutput.State] = [:]
+
     func applyLiveEncode() {
-        session.setLiveEncode(bitrate: min(max(streamKbps, 500), 50_000) * 1000, longSide: streamLongSide, keyframeSeconds: keyframeSeconds)
+        session.setLiveEncode(bitrate: min(max(streamKbps, 500), 50_000) * 1000, longSide: streamLongSide,
+                              keyframeSeconds: keyframeSeconds, autoBitrate: autoBitrate)
     }
 
     func loadStreamKey() { streamKey = Keychain.get(streamURL) ?? "" }
 
     func toggleStreaming() {
         if session.streaming {
-            session.stopStream()
-            streamState = .stopped
+            stopStreaming()
             return
         }
         guard !streamKey.isEmpty || streamURL.lowercased().hasPrefix("srt://") else { error = "Add your stream key first"; return }
+        let extras = extraDestinations.filter(\.enabled)
+        var targets: [(url: String, key: String)] = [(streamURL, streamKey)]
+        for d in extras {
+            let key = Keychain.get(d.url) ?? ""
+            guard !key.isEmpty || d.isSRT else {
+                error = "Save a stream key for every destination first (\(d.label))"
+                return
+            }
+            targets.append((d.url, key))
+        }
         applyLiveEncode()
         do {
             streamState = .connecting
-            try session.startStream(url: streamURL, key: streamKey) { [weak self] state in
-                Task { @MainActor in
-                    self?.streamState = state
-                    if case .failed(let why) = state {
-                        self?.error = "Stream stopped: \(why)"
-                        self?.session.stopStream()
-                    }
-                }
+            extraStates = Dictionary(uniqueKeysWithValues: extras.map { ($0.id, RTMPOutput.State.connecting) })
+            let ids = extras.map(\.id)
+            try session.startStream(to: targets, audioBitrate: streamAudioKbps.clamped(64, 320) * 1000) { [weak self] i, state in
+                Task { @MainActor in self?.destination(i, ids: ids, became: state, labels: [self?.streamURL ?? ""] + extras.map(\.label)) }
             }
         } catch {
             streamState = .stopped
+            extraStates = [:]
             self.error = error.localizedDescription
+        }
+    }
+
+    private func stopStreaming() {
+        session.stopStream()
+        streamState = .stopped
+        extraStates = [:]
+    }
+
+    /// One destination's state; a failed one is reported, and the stream
+    /// ends once none is left.
+    private func destination(_ i: Int, ids: [UUID], became state: RTMPOutput.State, labels: [String]) {
+        guard session.streaming else { return }
+        if i == 0 { streamState = state } else if i - 1 < ids.count { extraStates[ids[i - 1]] = state }
+        if case .failed(let why) = state {
+            error = ids.isEmpty ? "Stream stopped: \(why)" : "Stream to \(i < labels.count ? labels[i] : "a destination") stopped: \(why)"
+            let all = [streamState] + ids.map { extraStates[$0] ?? .stopped }
+            if all.allSatisfy({ if case .failed = $0 { true } else { $0 == .stopped } }) { stopStreaming() }
         }
     }
 

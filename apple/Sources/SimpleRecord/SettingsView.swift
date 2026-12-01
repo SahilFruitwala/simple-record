@@ -61,6 +61,12 @@ struct RecordingSettings: View {
             Picker("Frame rate", selection: $model.settings.fps) {
                 ForEach([24, 30, 60, 120], id: \.self) { Text("\($0) fps").tag($0) }
             }
+            Picker(selection: $model.settings.quality) {
+                ForEach(RecordingQuality.allCases) { Text($0.label).tag($0) }
+            } label: {
+                Text("Quality")
+                Text(model.settings.quality.summary)
+            }
             Picker("Export codec", selection: $model.settings.codec) {
                 ForEach(VideoCodec.allCases) { Text($0.label).tag($0) }
             }

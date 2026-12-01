@@ -488,3 +488,22 @@ final class AppAudioTests: XCTestCase {
         XCTAssertFalse(AppAudio(mode: .only).isAll)
     }
 }
+
+final class QualityTests: XCTestCase {
+    func testQualityScalesTheScreenBitrate() {
+        let high = RecordingQuality.high.screenMegabits(width: 2560, height: 1600, fps: 60)
+        XCTAssertEqual(high, 32.768, accuracy: 0.01)
+        XCTAssertEqual(RecordingQuality.max.screenMegabits(width: 2560, height: 1600, fps: 60), high * 2, accuracy: 0.01)
+        XCTAssertLessThan(RecordingQuality.standard.screenMegabits(width: 2560, height: 1600, fps: 60), high)
+        XCTAssertEqual(RecordingQuality.max.screenMegabits(width: 7680, height: 4320, fps: 120), 240)
+        XCTAssertEqual(RecordingQuality.standard.screenMegabits(width: 640, height: 480, fps: 30), 12)
+    }
+
+    func testOldSettingsDecodeWithDefaults() throws {
+        let s = try JSONDecoder().decode(RecorderSettings.self, from: Data("{\"fps\": 30}".utf8))
+        XCTAssertEqual(s.quality, .high)
+        XCTAssertTrue(s.recordingControls)
+        XCTAssertEqual(s.appAudio, AppAudio())
+        XCTAssertEqual(s.micFilters, MicFilterSettings())
+    }
+}

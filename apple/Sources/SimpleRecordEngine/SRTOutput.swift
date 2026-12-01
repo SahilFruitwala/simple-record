@@ -359,4 +359,10 @@ public protocol LiveStreamOutput: AnyObject, Sendable {
     func stop()
     func video(_ sb: CMSampleBuffer)
     func audio(_ p: LiveAudio.Packet)
+    /// Seconds of media waiting to be sent: grows when the network can't keep up.
+    var backlog: Double { get }
+}
+
+extension LiveStreamOutput {
+    public var backlog: Double { 0 }
 }
