@@ -103,14 +103,14 @@ enum CommandLineTool {
             if !message.contains(" ") { print("Opening SimpleRecord to record"); return 0 }
             RunLoop.main.run(until: Date().addingTimeInterval(4))
         }
-        var answer: String?
+        let box = AnswerBox()
         let center = DistributedNotificationCenter.default()
-        let token = center.addObserver(forName: replyName, object: nil, queue: .main) { n in answer = n.object as? String }
+        let token = center.addObserver(forName: replyName, object: nil, queue: .main) { n in box.value = n.object as? String }
         center.postNotificationName(commandName, object: message, userInfo: nil, deliverImmediately: true)
         let deadline = Date().addingTimeInterval(cmd == "stop" ? 60 : 5)
-        while answer == nil, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        while box.value == nil, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         center.removeObserver(token)
-        guard let answer else {
+        guard let answer = box.value else {
             FileHandle.standardError.write(Data("No answer from SimpleRecord\n".utf8))
             return 1
         }
@@ -155,6 +155,7 @@ enum CommandLineTool {
     }
 
     private final class ResultBox: @unchecked Sendable { var value: Int32 = 0 }
+    private final class AnswerBox: @unchecked Sendable { var value: String? }
 }
 
 extension AppModel {
