@@ -127,12 +127,14 @@ public final class LiveSession: @unchecked Sendable {
     // MARK: Sources
 
     public func startSources(_ s: RecorderSettings) async throws {
-        try await screen.start(.init(displayID: s.displayID, windowID: s.windowID,
-                                     region: s.region.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) },
-                                     fps: s.fps, showCursor: false,
-                                     appBundleID: s.windowID == nil ? s.appBundleID : nil, showSelf: s.showSelf,
-                                     systemAudio: s.systemAudio,
-                                     microphone: s.microphone, microphoneID: s.microphoneID))
+        var config = ScreenCapture.Config(displayID: s.displayID, windowID: s.windowID,
+                                          region: s.region.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) },
+                                          fps: s.fps, showCursor: false,
+                                          appBundleID: s.windowID == nil ? s.appBundleID : nil, showSelf: s.showSelf,
+                                          systemAudio: s.systemAudio,
+                                          microphone: s.microphone, microphoneID: s.microphoneID)
+        config.appAudio = s.appAudio
+        try await screen.start(config)
         try updateCamera(s)
         show(s, animate: false)
     }

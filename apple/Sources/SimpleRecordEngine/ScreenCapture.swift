@@ -42,6 +42,10 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         public var appBundleID: String?
         /// Leave SimpleRecord's own windows in a display capture.
         public var showSelf: Bool
+        /// Which apps' sound system audio records.
+        public var appAudio = AppAudio()
+        /// SimpleRecord windows kept out even with `showSelf` (the floating controls).
+        public var hiddenWindows: [CGWindowID] = []
 
         public init(displayID: CGDirectDisplayID?, windowID: CGWindowID? = nil, region: CGRect? = nil, fps: Int,
                     showCursor: Bool, appBundleID: String? = nil, showSelf: Bool = false,
@@ -59,6 +63,9 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     public var onStop: ((Error?) -> Void)?
 
     private var stream: SCStream?
+    /// System audio from only some apps, when `appAudio` filters.
+    private var audioStream: SCStream?
+    private var config: Config?
     private let videoQueue = DispatchQueue(label: "screen.video", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "screen.audio", qos: .userInteractive)
     public private(set) var display: DisplayInfo?
@@ -97,31 +104,64 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         return fallback
     }
 
-    public func start(_ config: Config) async throws {
-        await stop()
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    private static func display(_ content: SCShareableContent, _ config: Config) throws -> SCDisplay {
         let wanted = config.displayID ?? CGMainDisplayID()
-        guard let scDisplay = content.displays.first(where: { $0.displayID == wanted }) ?? content.displays.first else {
+        guard let d = content.displays.first(where: { $0.displayID == wanted }) ?? content.displays.first else {
             throw EngineError("No display to record")
         }
+        return d
+    }
+
+    /// What the picture shows: a window, one app, or the display without
+    /// SimpleRecord (or with it, less the hidden windows).
+    private static func videoFilter(_ content: SCShareableContent, _ config: Config, display scDisplay: SCDisplay)
+        -> (SCContentFilter, SCWindow?) {
         let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        let filter: SCContentFilter
-        var (w, h) = Self.pixelSize(scDisplay.displayID, fallback: (scDisplay.width * 2, scDisplay.height * 2))
         if let id = config.windowID, let window = content.windows.first(where: { $0.windowID == id }) {
-            filter = SCContentFilter(desktopIndependentWindow: window)
+            return (SCContentFilter(desktopIndependentWindow: window), window)
+        } else if let bundle = config.appBundleID,
+                  let app = content.applications.first(where: { $0.bundleIdentifier == bundle }) {
+            return (SCContentFilter(display: scDisplay, including: [app], exceptingWindows: []), nil)
+        } else if config.showSelf {
+            let hidden = content.windows.filter { config.hiddenWindows.contains($0.windowID) }
+            return (SCContentFilter(display: scDisplay, excludingWindows: hidden), nil)
+        } else {
+            return (SCContentFilter(display: scDisplay, excludingApplications: me, exceptingWindows: []), nil)
+        }
+    }
+
+    /// Keeps these SimpleRecord windows out of the picture (they are out
+    /// anyway unless "Show SimpleRecord" is on). Applies to a running capture.
+    public func hideWindows(_ ids: [CGWindowID]) async {
+        guard var config = self.config, config.hiddenWindows != ids else { return }
+        config.hiddenWindows = ids
+        self.config = config
+        guard let stream = self.stream, config.showSelf, config.windowID == nil, config.appBundleID == nil,
+              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let d = try? Self.display(content, config) else { return }
+        try? await stream.updateContentFilter(Self.videoFilter(content, config, display: d).0)
+    }
+
+    public func start(_ config: Config) async throws {
+        await stop()
+        var config = config
+        // Windows hidden earlier stay hidden.
+        if config.hiddenWindows.isEmpty, let old = self.config { config.hiddenWindows = old.hiddenWindows }
+        self.config = config
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let scDisplay = try Self.display(content, config)
+        var (w, h) = Self.pixelSize(scDisplay.displayID, fallback: (scDisplay.width * 2, scDisplay.height * 2))
+        let (filter, window) = Self.videoFilter(content, config, display: scDisplay)
+        if let window {
             let scale = Double(filter.pointPixelScale)
             w = Int((window.frame.width * scale).rounded()) & ~1
             h = Int((window.frame.height * scale).rounded()) & ~1
             captureArea = window.frame
-        } else if let bundle = config.appBundleID,
-                  let app = content.applications.first(where: { $0.bundleIdentifier == bundle }) {
-            filter = SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
-            captureArea = CGDisplayBounds(scDisplay.displayID)
         } else {
-            filter = SCContentFilter(display: scDisplay, excludingApplications: config.showSelf ? [] : me,
-                                     exceptingWindows: [])
             captureArea = CGDisplayBounds(scDisplay.displayID)
         }
+        // Sound from only some apps comes from a second, audio-only stream.
+        let filteredAudio = config.systemAudio && !config.appAudio.isAll
         let c = SCStreamConfiguration()
         if config.windowID == nil, let r = config.region?.intersection(CGRect(origin: .zero, size: captureArea.size)),
            r.width >= 16, r.height >= 16 {
@@ -139,7 +179,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(config.fps, 1)))
         c.queueDepth = 6
         c.showsCursor = config.showCursor
-        c.capturesAudio = config.systemAudio
+        c.capturesAudio = config.systemAudio && !filteredAudio
         c.excludesCurrentProcessAudio = true
         c.sampleRate = 48000
         c.channelCount = 2
@@ -148,15 +188,52 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
         let s = SCStream(filter: filter, configuration: c, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
-        if config.systemAudio { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
+        if config.systemAudio && !filteredAudio { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
         if config.microphone { try s.addStreamOutput(self, type: .microphone, sampleHandlerQueue: audioQueue) }
         try await s.startCapture()
         stream = s
+        if filteredAudio {
+            audioStream = try await startAppAudio(content, config, display: scDisplay)
+        }
         let name = NSScreen.screens.first { $0.displayID == scDisplay.displayID }?.localizedName ?? "Display"
         display = DisplayInfo(id: scDisplay.displayID, name: name, width: w, height: h)
     }
 
+    /// System audio from the apps `config.appAudio` hears (apps running now).
+    private func startAppAudio(_ content: SCShareableContent, _ config: Config, display: SCDisplay) async throws -> SCStream {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let others = content.applications.filter { $0.processID != me }
+        let filter: SCContentFilter
+        switch config.appAudio.mode {
+        case .only:
+            let heard = others.filter { config.appAudio.names($0.bundleIdentifier) }
+            filter = SCContentFilter(display: display, including: heard, exceptingWindows: [])
+        case .except, .all:
+            let muted = content.applications.filter { $0.processID == me || config.appAudio.names($0.bundleIdentifier) }
+            filter = SCContentFilter(display: display, excludingApplications: muted, exceptingWindows: [])
+        }
+        let c = SCStreamConfiguration()
+        // The picture isn't used: as small and rare as allowed.
+        c.width = 2
+        c.height = 2
+        c.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+        c.queueDepth = 3
+        c.showsCursor = false
+        c.capturesAudio = true
+        c.excludesCurrentProcessAudio = true
+        c.sampleRate = 48000
+        c.channelCount = 2
+        let s = SCStream(filter: filter, configuration: c, delegate: nil)
+        try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+        try await s.startCapture()
+        return s
+    }
+
     public func stop() async {
+        if let a = audioStream {
+            audioStream = nil
+            try? await a.stopCapture()
+        }
         guard let s = stream else { return }
         stream = nil
         try? await s.stopCapture()
@@ -181,6 +258,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
+        guard stream === self.stream else { return }
         self.stream = nil
         onStop?(error)
     }

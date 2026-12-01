@@ -174,6 +174,10 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public var microphoneID: String?
     /// Filters on the microphone as it's recorded (and streamed).
     public var micFilters = MicFilterSettings()
+    /// Which apps system audio records.
+    public var appAudio = AppAudio()
+    /// Show the floating recording controls while recording.
+    public var recordingControls = true
     /// The microphone's name, to find it again if its ID changes (some USB mics).
     public var microphoneName: String?
     public var camera = true
@@ -199,7 +203,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, micFilters, camera, cameraID
+        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, micFilters, appAudio, recordingControls, camera, cameraID
         case displayID, windowID, region, outputFolder, lowPowerPreview, hotkeys
         case microphoneName, cameraResolution, appBundleID, showSelf
     }
@@ -216,6 +220,8 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         microphone = c.decode(.microphone, or: d.microphone)
         microphoneID = c.decode(.microphoneID, or: nil)
         micFilters = c.decode(.micFilters, or: d.micFilters)
+        appAudio = c.decode(.appAudio, or: d.appAudio)
+        recordingControls = c.decode(.recordingControls, or: d.recordingControls)
         camera = c.decode(.camera, or: d.camera)
         cameraID = c.decode(.cameraID, or: nil)
         displayID = c.decode(.displayID, or: nil)
@@ -324,4 +330,47 @@ public struct CaptureRegion: Codable, Hashable, Sendable {
     }
 
     public var label: String { "\(Int(width))×\(Int(height)) pt" }
+}
+
+/// Which apps' sound "system audio" records: every app, only some, or all
+/// but some. Apps are named by bundle ID; an app's helpers
+/// (`com.google.Chrome.helper` for `com.google.Chrome`), which often play a
+/// browser's sound, count as the app.
+public struct AppAudio: Codable, Hashable, Sendable {
+    public enum Mode: String, Codable, CaseIterable, Identifiable, Sendable {
+        case all, only, except
+        public var id: String { rawValue }
+        public var label: String {
+            switch self {
+            case .all: "Every app"
+            case .only: "Only these apps"
+            case .except: "Every app except these"
+            }
+        }
+    }
+
+    public var mode: Mode = .all
+    public var bundleIDs: [String] = []
+
+    public init(mode: Mode = .all, bundleIDs: [String] = []) {
+        self.mode = mode
+        self.bundleIDs = bundleIDs
+    }
+
+    /// Whether every app is heard (no filter needed).
+    public var isAll: Bool { mode == .all || (mode == .except && bundleIDs.isEmpty) }
+
+    /// Whether `bundleID` is one of the named apps or one of their helpers.
+    public func names(_ bundleID: String) -> Bool {
+        bundleIDs.contains { bundleID == $0 || bundleID.hasPrefix($0 + ".") }
+    }
+
+    /// Whether an app with `bundleID` is heard.
+    public func hears(_ bundleID: String) -> Bool {
+        switch mode {
+        case .all: true
+        case .only: names(bundleID)
+        case .except: !names(bundleID)
+        }
+    }
 }

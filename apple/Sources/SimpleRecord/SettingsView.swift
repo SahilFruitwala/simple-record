@@ -76,6 +76,10 @@ struct RecordingSettings: View {
                 Text("Leaves this app's own windows in a display capture, for demos.")
             }
             Toggle("Low-power preview (half the rate and resolution)", isOn: $model.settings.lowPowerPreview)
+            Toggle(isOn: $model.settings.recordingControls) {
+                Text("Floating controls while recording")
+                Text("A small bar with stop, mute, pause, restart and delete. It is never in the recording or a stream.")
+            }
             LabeledContent("Save to") {
                 HStack {
                     Text(model.outputFolder.path(percentEncoded: false)).lineLimit(1).truncationMode(.middle)
@@ -117,6 +121,10 @@ struct AudioSettings: View {
                 }
             }
             .disabled(model.status.recording)
+            if model.settings.systemAudio {
+                AppAudioSection(appAudio: $model.settings.appAudio)
+                    .disabled(model.status.recording)
+            }
             if model.settings.microphone {
                 MicFilterSections(filters: $model.settings.micFilters, muted: $model.micMuted)
             }
@@ -226,5 +234,58 @@ struct ShortcutSettings: View {
                 .foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
+    }
+}
+
+struct RunningApp: Identifiable, Hashable {
+    var id: String
+    var name: String
+}
+
+/// Which apps system audio hears: every app, only some, or all but some.
+struct AppAudioSection: View {
+    @Binding var appAudio: AppAudio
+    @State private var running: [RunningApp] = []
+
+    var body: some View {
+        Section {
+            Picker("Apps", selection: $appAudio.mode) {
+                ForEach(AppAudio.Mode.allCases) { Text($0.label).tag($0) }
+            }
+            if appAudio.mode != .all {
+                ForEach(choices) { app in
+                    Toggle(app.name, isOn: Binding(
+                        get: { appAudio.bundleIDs.contains(app.id) },
+                        set: { on in
+                            appAudio.bundleIDs.removeAll { $0 == app.id }
+                            if on { appAudio.bundleIDs.append(app.id) }
+                        }))
+                }
+                if choices.isEmpty {
+                    Text("Open the apps you want, then come back.").foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("System audio")
+        } footer: {
+            if appAudio.mode != .all {
+                Text("An app's helpers (a browser's tabs) count as the app. Apps opened after recording starts follow the next recording.")
+            }
+        }
+        .onAppear(perform: refresh)
+    }
+
+    /// Running apps, plus chosen ones that aren't running now.
+    private var choices: [RunningApp] {
+        let missing = appAudio.bundleIDs.filter { id in !running.contains { $0.id == id } }.map { RunningApp(id: $0, name: $0) }
+        return running + missing
+    }
+
+    private func refresh() {
+        let me = Bundle.main.bundleIdentifier
+        running = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && $0.bundleIdentifier != nil && $0.bundleIdentifier != me }
+            .map { RunningApp(id: $0.bundleIdentifier!, name: $0.localizedName ?? $0.bundleIdentifier!) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 }

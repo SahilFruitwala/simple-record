@@ -154,6 +154,9 @@ struct MenuBarContent: View {
         Button(model.status.recording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
         if model.status.recording {
             Button(model.status.paused ? "Resume" : "Pause") { model.togglePause() }
+            if model.settings.microphone {
+                Button(model.micMuted ? "Unmute Microphone" : "Mute Microphone") { model.micMuted.toggle() }
+            }
         }
         Divider()
         Button("Show SimpleRecord") {
@@ -199,7 +202,13 @@ struct ContentView: View {
             }
         }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: model.error)
-        .onAppear { model.openProject = { url in openWindow(id: "editor", value: url) } }
+        .onAppear {
+            model.openProject = { url in openWindow(id: "editor", value: url) }
+            model.showMainWindow = {
+                openWindow(id: "main")
+                NSApp.activate()
+            }
+        }
         .sheet(isPresented: $model.showWelcome) { WelcomeView().environment(model) }
         .preferredColorScheme(.dark)
     }

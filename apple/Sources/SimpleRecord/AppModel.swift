@@ -21,6 +21,7 @@ final class AppModel {
             save()
             if settings.hotkeys != oldValue.hotkeys { hotkeys?.register(settings.hotkeys) }
             if settings.micFilters != oldValue.micFilters { applyMic() }
+            if settings.recordingControls != oldValue.recordingControls { updateControls() }
             if sourcesChanged(from: oldValue) && !status.recording {
                 Task { await restartSources() }
             } else {
@@ -119,6 +120,9 @@ final class AppModel {
     var draggingCamera = false
     /// Opens a project in the editor (set by the app).
     var openProject: ((URL) -> Void)?
+    /// Brings the recording window back (set by the app).
+    var showMainWindow: (() -> Void)?
+    @ObservationIgnored private var controls: RecordingControlsPanel?
     var lastProject: URL? { recentProjects.first }
     /// Most recent first; only projects that still exist.
     private(set) var recentProjects: [URL] = []
@@ -152,7 +156,7 @@ final class AppModel {
     private func sourcesChanged(from o: RecorderSettings) -> Bool {
         settings.displayID != o.displayID || settings.windowID != o.windowID || settings.region != o.region || settings.fps != o.fps || settings.systemAudio != o.systemAudio
             || settings.microphone != o.microphone || settings.microphoneID != o.microphoneID
-            || settings.appBundleID != o.appBundleID || settings.showSelf != o.showSelf
+            || settings.appBundleID != o.appBundleID || settings.showSelf != o.showSelf || settings.appAudio != o.appAudio
     }
 
     var previewAspect: Double {
@@ -251,7 +255,9 @@ final class AppModel {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let s = self.session.status
+                let changed = s.recording != self.status.recording
                 if s != self.status { self.status = s }
+                if changed { self.updateControls() }
                 self.diskTick += 1
                 if self.diskTick % 50 == 0 { self.checkDisk() }
             }
@@ -322,13 +328,52 @@ final class AppModel {
     }
 
     /// Stops and finishes the files; opens the editor unless quitting.
-    func finishRecording(open: Bool) async {
+    @discardableResult
+    func finishRecording(open: Bool) async -> ProjectFiles? {
         do {
             let files = try await session.stopRecording(settings)
             noteRecent(files.folder)
             if open { openProject?(files.folder) }
+            return files
         } catch {
             self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    /// Throws the take away and starts a new one with the same settings.
+    func restartRecording() {
+        guard status.recording else { return }
+        Task {
+            if let files = await finishRecording(open: false) { discard(files.folder) }
+            start()
+        }
+    }
+
+    /// Stops and moves the recording to the Trash.
+    func deleteRecording() {
+        guard status.recording else { return }
+        Task {
+            if let files = await finishRecording(open: false) { discard(files.folder) }
+        }
+    }
+
+    private func discard(_ url: URL) {
+        try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        recentProjects.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
+        UserDefaults.standard.set(recentProjects.map(\.path), forKey: "recentProjects")
+    }
+
+    /// The floating controls follow the recording (and the setting); their
+    /// window is kept out of the capture.
+    func updateControls() {
+        if controls == nil { controls = RecordingControlsPanel(model: self) }
+        guard let controls else { return }
+        if status.recording && settings.recordingControls {
+            controls.show()
+            if let id = controls.windowID { Task { await session.screen.hideWindows([id]) } }
+        } else {
+            controls.hide()
         }
     }
 

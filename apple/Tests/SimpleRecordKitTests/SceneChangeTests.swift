@@ -473,3 +473,18 @@ final class MicFilterTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(MicFilterSettings.self, from: Data("{}".utf8)), MicFilterSettings())
     }
 }
+
+final class AppAudioTests: XCTestCase {
+    func testHelpersCountAsTheirApp() {
+        let only = AppAudio(mode: .only, bundleIDs: ["com.google.Chrome"])
+        XCTAssertTrue(only.hears("com.google.Chrome"))
+        XCTAssertTrue(only.hears("com.google.Chrome.helper"))
+        XCTAssertFalse(only.hears("com.google.ChromeCanary"))
+        XCTAssertFalse(only.hears("com.apple.Music"))
+        let except = AppAudio(mode: .except, bundleIDs: ["com.apple.Music"])
+        XCTAssertFalse(except.hears("com.apple.Music"))
+        XCTAssertTrue(except.hears("com.google.Chrome"))
+        XCTAssertTrue(AppAudio(mode: .except).isAll)
+        XCTAssertFalse(AppAudio(mode: .only).isAll)
+    }
+}
