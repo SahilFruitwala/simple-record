@@ -39,22 +39,36 @@ implemented and unit- or probe-tested; nothing here replaces trying both apps on
 | Microphone by name | Found again if its ID changes | Same |
 | Replay memory use | Seconds held, memory used | Same (Live panel) |
 
-## Missing in Swift
+## Added on 2026-12-01
+
+| Area | Rust | Swift |
+|---|---|---|
+| Live mic filters | Low cut, RNNoise, gate, 3-band EQ, de-esser, compressor, auto level, each adjustable | Same, each adjustable live (Settings › Audio), except RNNoise; the editor's Enhance adds Apple voice isolation |
+| Mic mute | Recording controls | Floating controls, menu bar, Settings › Audio, `SimpleRecord mute` |
+| Floating recording controls | Stop and timer, mute, pause, restart, delete | Same, plus back to the app; never captured |
+| Per-app system audio | Only some apps, or all but some | Same (Settings › Audio; helpers count as their app) |
+| Several stream destinations | Extra destinations | Same, from the shared encode (Live › Also stream to) |
+| Stream settings | Auto bitrate, audio bitrate | Same (auto bitrate backs off on a growing send queue) |
+| Recording quality | Quality presets, bitrate | Standard, High, Max (Settings › Recording) |
+| Custom scenes | Saved scenes, screen and camera placed freely, JSON | Saved scenes (rename, update, duplicate, reorder, delete, import and export JSON), Arrange freely; switches carry the whole scene into the edit |
+| CLI | `record`, `stop`, `pause`, `resume`, `save-replay`, `devices`, `permissions`, `stream-key`, `doctor` | Same commands on the app's binary, plus `toggle`, `stream`, `mute`, `unmute`, `record --for SECS` |
+| Launch flags | `--record`, `--settings` | Same |
+| Crash report | Offered after a crash | Same, with macOS's crash log |
+| Doctor | Hardware, permissions, encoders, devices, disk | Same (`SimpleRecord doctor`, and in Report a Problem) |
+| Release | DMG, signing | `apple/scripts/package.sh` and the Native release workflow (DMG, sha256, signing, notarisation when set up) |
+
+## Still missing in Swift
 
 | Feature | Rust | Effort to add | Matters for removal? |
 |---|---|---|---|
-| WHIP streaming | WebRTC via the str0m crate | Large: needs a WebRTC stack (ICE, DTLS, SRTP) | Only if you stream to WHIP endpoints |
-| Live mic filters | RNNoise, gate, 3-band EQ, de-esser, compressor applied while recording | Partly done: low cut, gate and compressor while recording (Settings › Audio); EQ and de-esser missing | Mostly covered |
-| RNNoise | nnnoiseless | Medium: vendor a C or Swift port | Apple voice isolation covers most of it |
-| Per-app system audio | Record only some apps, or all but some | Small: `SCContentFilter` with included/excluded apps | Nice to have |
-| Separate audio tracks option, gains in dB | Yes | Small (Swift records system and mic as separate tracks already; volumes are in the editor) | No |
-| Several stream destinations at once | `stream_extra` | Small: the shared encode can feed more outputs | Only if you multistream |
-| Stream settings | Resolution, bitrate (auto), CBR, keyframe interval, audio bitrate, HEVC | Mostly done: size, bitrate, keyframes, near-CBR; missing auto bitrate, audio bitrate, HEVC | No |
-| Recording quality settings | Bitrate, quality presets, HDR | Small to medium (HDR) | HDR only |
-| Floating recording controls | Small bar with stop, timer, mute, pause, restart, delete | Small | Convenience |
-| CLI | `record`, `stop`, `pause`, `resume`, `save-replay`, `devices`, `permissions`, `stream-key`, `doctor`, `play`, `probe` | Medium | Only if you script it |
-| Doctor report | Hardware, permissions, encoders, devices, disk | Small | Support |
-| Synthetic test source, probe | For self-tests without permissions | Small | Development only |
+| WHIP streaming | WebRTC via the str0m crate | Large: needs ICE, DTLS-SRTP, RTP and Opus | Only if you stream to WHIP endpoints |
+| RNNoise | nnnoiseless | Medium: vendor the C library and its model | Apple voice isolation (editor) covers most of it |
+| HDR recording | 10-bit HEVC or ProRes, BT.2020 PQ | Medium to large: 10-bit capture, writer and compositor | Only for HDR displays |
+| Own encode per destination | Each destination its own size and bitrate | Small to medium | Only if destinations need different sizes |
+| HEVC streaming | `stream_codec` | Medium: Enhanced RTMP and HEVC in MPEG-TS | Few services take it |
+| Standalone CLI recording | `record` with every option on the command line | Medium | The Swift CLI records with the app's settings |
+| CLI `gif`, `zoom`, `play`, `probe` | Yes | Small each; the editor does all of them | Only if you script it |
+| Synthetic test source | For self-tests without permissions | Small | Development only |
 
 A second pass over every Rust module (settings, shortcuts, UI, menu bar, controls, dock,
 player) on 2026-11-30 found eight more gaps; all are now done (see the last rows of
@@ -63,7 +77,8 @@ the first table).
 ## Before removing the Rust app
 
 1. Try both apps on a Mac for a normal session: record, edit, export, stream.
-2. Decide which "Missing" rows must be done first. Stream settings, live mic cleanup
-   and output latency are now done; RNNoise, WHIP and the CLI remain.
-3. Move the release pipeline (DMG, signing, notarisation, appcast) to `apple/scripts`.
+2. Decide which "Still missing" rows must be done first (WHIP, RNNoise and HDR are
+   the large ones).
+3. Release from the Native release workflow (tag `native-v<version>`), then make it
+   the main release workflow.
 4. Then delete `src/`, `zerorec/`, `vendor/`, `Cargo.*`, `build.rs`, and update the README.
