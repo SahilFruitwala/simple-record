@@ -17,11 +17,13 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/SimpleRecord"
 cp ../support/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
+version=$(cat VERSION 2>/dev/null || sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
 sed -e "s|<string>simple-record</string>|<string>SimpleRecord</string>|" \
     -e "s|<string>com.heyfabrika.rec</string>|<string>com.heyfabrika.rec.native</string>|" \
     -e "s|<string>0.1.0</string>|<string>${version:-0.1.0}</string>|" \
     ../support/Info.plist > "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "${BUILD_NUMBER:-${version:-0.1.0}}" "$app/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "${version:-0.1.0}" "$app/Contents/Info.plist"
 plutil -replace NSSpeechRecognitionUsageDescription \
     -string "SimpleRecord turns your voice into captions, on this Mac." "$app/Contents/Info.plist"
 

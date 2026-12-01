@@ -43,3 +43,12 @@ jobs:
           swift /tmp/shaders.swift Sources/SimpleRecordEngine/Shaders.swift
       - name: App bundle
         run: scripts/bundle.sh release
+      - name: Command line (help, permissions, doctor, devices)
+        run: |
+          app=dist/SimpleRecord.app/Contents/MacOS/SimpleRecord
+          "$app" help
+          "$app" permissions || true
+          "$app" doctor
+          "$app" devices
+          # Commands for the app fail cleanly when it isn't running.
+          if "$app" stop; then echo "stop should fail with no app running"; exit 1; fi

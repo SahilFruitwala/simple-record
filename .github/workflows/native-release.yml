@@ -1,0 +1,83 @@
+name: Native release
+
+# Packages the Swift app (apple/) as a .dmg. A tag native-v<version> (matching
+# apple/VERSION) publishes it as a GitHub release; manual runs upload the .dmg
+# as a workflow artifact. Signing uses the same SIGNING_* secrets as the Rust
+# release; notarisation runs when the NOTARY_* secrets are set (it needs a
+# Developer ID certificate).
+on:
+  push:
+    tags: ["native-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: native-release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Build and package the native app (macOS, Apple Silicon)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        run: |
+          v=$(cat apple/VERSION)
+          echo "tag=native-v$v" >> "$GITHUB_OUTPUT"
+          case "$GITHUB_REF" in
+            refs/tags/native-v*)
+              [ "native-v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != apple/VERSION native-v$v"; exit 1; }
+              echo "publish=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "publish=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - name: Import signing certificate
+        env:
+          CERT_P12: ${{ secrets.SIGNING_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.SIGNING_IDENTITY }}
+        run: |
+          if [ -z "$CERT_P12" ] || [ -z "$SIGNING_IDENTITY" ]; then
+            echo "No signing secrets; falling back to ad-hoc signing"; exit 0
+          fi
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kcpass=$(uuidgen)
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          security import "$RUNNER_TEMP/signing.p12" -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpass" "$kc"
+          security list-keychains -d user -s "$kc" login.keychain-db
+          rm -f "$RUNNER_TEMP/signing.p12"
+          echo "REC_SIGN_IDENTITY=$SIGNING_IDENTITY" >> "$GITHUB_ENV"
+      - name: Package
+        working-directory: apple
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: scripts/package.sh
+      - name: Check the app starts its command line
+        working-directory: apple
+        run: dist/SimpleRecord.app/Contents/MacOS/SimpleRecord help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SimpleRecord-${{ steps.version.outputs.tag }}-macos-arm64
+          path: |
+            apple/dist/*.dmg
+            apple/dist/*.dmg.sha256
+      - name: Publish release
+        if: steps.version.outputs.publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: SimpleRecord (native) ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            apple/dist/*.dmg
+            apple/dist/*.dmg.sha256
