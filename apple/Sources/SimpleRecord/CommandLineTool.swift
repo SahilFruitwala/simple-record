@@ -124,13 +124,15 @@ enum CommandLineTool {
 
     private static func devices() async -> Int32 {
         print("Displays:")
-        if let displays = try? await ScreenCapture.displays() {
+        // Asking ScreenCaptureKit without permission would prompt for it.
+        let allowed = CGPreflightScreenCaptureAccess()
+        if allowed, let displays = try? await ScreenCapture.displays() {
             for d in displays { print("  \(d.id)\t\(d.name)\t\(d.width)×\(d.height)") }
+            print("Windows:")
+            for w in (try? await ScreenCapture.windows()) ?? [] { print("  \(w.id)\t\(w.label)") }
         } else {
             print("  (needs Screen Recording permission)")
         }
-        print("Windows:")
-        for w in (try? await ScreenCapture.windows()) ?? [] { print("  \(w.id)\t\(w.label)") }
         print("Cameras:")
         for c in CameraCapture.cameras() { print("  \(c.id)\t\(c.name)") }
         print("Microphones:")

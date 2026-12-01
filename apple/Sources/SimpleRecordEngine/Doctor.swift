@@ -32,7 +32,8 @@ public enum Doctor {
 
         add("")
         add("Displays")
-        if let displays = try? await ScreenCapture.displays() {
+        // Asking ScreenCaptureKit without permission would prompt for it.
+        if CGPreflightScreenCaptureAccess(), let displays = try? await ScreenCapture.displays() {
             for d in displays { add("  \(d.id): \(d.name), \(d.width)×\(d.height)") }
         } else {
             add("  (needs Screen Recording permission)")
