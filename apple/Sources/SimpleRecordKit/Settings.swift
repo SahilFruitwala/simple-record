@@ -60,12 +60,14 @@ public struct Look: Codable, Hashable, Sendable {
     /// How a layout switch looks, and how long it takes.
     public var transition: TransitionStyle = .move
     public var transitionSeconds = 0.5
+    /// The screen and camera placed freely instead of by `scene`.
+    public var arrangement: Arrangement?
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
         case scene, canvas, canvasChosen, pip, background, cursor, zoomLevel, shutterAngle, overlays, device
-        case transition, transitionSeconds
+        case transition, transitionSeconds, arrangement
     }
 
     public init(from decoder: Decoder) throws {
@@ -83,6 +85,7 @@ public struct Look: Codable, Hashable, Sendable {
         device = c.decode(.device, or: .none)
         transition = c.decode(.transition, or: .move)
         transitionSeconds = c.decode(.transitionSeconds, or: 0.5)
+        arrangement = c.decode(.arrangement, or: nil)
     }
 
     /// Values in range.
@@ -101,6 +104,7 @@ public struct Look: Codable, Hashable, Sendable {
         l.cursor.size = l.cursor.size.clamped(0.5, 3)
         l.cursor.smoothing = l.cursor.smoothing.clamped(0, 1)
         l.transitionSeconds = l.transitionSeconds.clamped(0.1, 2)
+        l.arrangement = l.arrangement?.normalized
         return l
     }
 
@@ -111,6 +115,7 @@ public struct Look: Codable, Hashable, Sendable {
     /// user chose one.
     public mutating func choose(_ s: SceneTemplate) {
         scene = s
+        arrangement = nil
         if !canvasChosen { canvas = s.suggestedCanvas ?? .source }
     }
 
@@ -122,7 +127,118 @@ public struct Look: Codable, Hashable, Sendable {
     /// The scene resolved for a `w`x`h` frame.
     public func frame(w: Double, h: Double, screenAspect: Double, camAspect: Double, hasCamera: Bool) -> Frame {
         let env = Env(w: w, h: h, screenAspect: screenAspect, camAspect: camAspect, pip: pip, background: background)
-        return (hasCamera ? scene : .screen).resolve(env).wrapping(screenIn: device, w: w, h: h).adding(overlays, w: w, h: h)
+        let base = arrangement.map { $0.resolve(env, hasCamera: hasCamera) } ?? (hasCamera ? scene : .screen).resolve(env)
+        return base.wrapping(screenIn: device, w: w, h: h).adding(overlays, w: w, h: h)
+    }
+
+    /// Whether the scene shows the camera (in its layout or arrangement).
+    public var usesCamera: Bool { arrangement.map { $0.camera != nil } ?? scene.usesCamera }
+    /// Whether the scene shows the screen.
+    public var usesScreen: Bool { arrangement.map { $0.screen != nil } ?? scene.usesScreenLayer }
+    /// Whether the camera is a bubble placed by `pip` (not arranged).
+    public var hasPip: Bool { arrangement == nil && scene.hasPip }
+
+    /// Whether `o` places the screen and camera differently (a new layout,
+    /// as opposed to the same one restyled).
+    public func layoutDiffers(_ o: Look) -> Bool {
+        scene != o.scene || arrangement != o.arrangement
+    }
+
+    /// The parts of a look a scene switch changes: layout, camera, style
+    /// and layers. Frame shape, pointer and zoom settings stay `self`'s.
+    public func taking(sceneOf o: Look) -> Look {
+        var l = self
+        l.scene = o.scene
+        l.arrangement = o.arrangement
+        l.pip = o.pip
+        l.background = o.background
+        l.overlays = o.overlays
+        l.device = o.device
+        return l
+    }
+
+    /// Whether switching from `self` to `o` changes what `taking` takes.
+    public func sceneDiffers(_ o: Look) -> Bool {
+        taking(sceneOf: o) != self
+    }
+}
+
+/// The screen and camera placed freely: each a box given as fractions of the
+/// frame (0-1), or hidden.
+public struct Arrangement: Codable, Hashable, Sendable {
+    public var screen: Rect?
+    public var camera: Rect?
+    /// The camera is drawn over the screen (else under it).
+    public var cameraOnTop = true
+    /// The screen's box is cropped to fill (else the whole screen fits inside).
+    public var screenFills = false
+
+    public init(screen: Rect? = nil, camera: Rect? = nil, cameraOnTop: Bool = true) {
+        self.screen = screen; self.camera = camera; self.cameraOnTop = cameraOnTop
+    }
+
+    /// Where `template` puts the screen and camera, to start arranging from.
+    public static func from(_ template: SceneTemplate, _ env: Env) -> Arrangement {
+        let f = template.resolve(env)
+        func frac(_ r: Rect?) -> Rect? {
+            r.map { Rect(x: $0.x / env.w, y: $0.y / env.h, w: $0.w / env.w, h: $0.h / env.h) }
+        }
+        let si = f.layers.firstIndex { $0.content == .screen }, ci = f.layers.firstIndex { $0.content == .camera }
+        var a = Arrangement(screen: frac(si.map { f.layers[$0].rect }), camera: frac(ci.map { f.layers[$0].rect }))
+        if let si, let ci { a.cameraOnTop = ci > si }
+        a.screenFills = si.map { f.layers[$0].fit == .cover } ?? false
+        return a
+    }
+
+    /// Boxes kept inside the frame and big enough to see.
+    public var normalized: Arrangement {
+        func fix(_ r: Rect?) -> Rect? {
+            guard let r else { return nil }
+            let w = r.w.clamped(0.05, 1), h = r.h.clamped(0.05, 1)
+            return Rect(x: r.x.clamped(0, 1 - w), y: r.y.clamped(0, 1 - h), w: w, h: h)
+        }
+        var a = self
+        a.screen = fix(screen)
+        a.camera = fix(camera)
+        return a
+    }
+
+    public func resolve(_ env: Env, hasCamera: Bool) -> Frame {
+        let (w, h) = (env.w, env.h)
+        let mn = min(w, h)
+        let radius = (mn * env.background.corner.clamped(0, 0.1)).rounded()
+        let shadow = env.background.shadow.clamped(0, 1)
+        func px(_ r: Rect) -> Rect {
+            Rect(x: (r.x * w).rounded(), y: (r.y * h).rounded(), w: (r.w * w).rounded(), h: (r.h * h).rounded())
+        }
+        var layers: [Placed] = []
+        if let s = screen {
+            let box = px(s)
+            let r = screenFills ? box : contain(max(env.screenAspect, 0.01), box)
+            let full = r.w >= w - 1 && r.h >= h - 1
+            layers.append(Placed(key: "screen", content: .screen, rect: r, fit: screenFills ? .cover : .contain,
+                                 style: full ? Style() : .rounded(radius, r.w, r.h, shadow: shadow)))
+        }
+        if hasCamera, let c = camera {
+            let pip = env.pip
+            let style = pip.effects.removeBackground ? Style() : pip.style
+            let cam = Placed(key: "camera", content: .camera, rect: px(c), fit: .cover, style: style, mirror: pip.mirror,
+                             effects: pip.effects.isIdentity ? nil : pip.effects.normalized)
+            if cameraOnTop { layers.append(cam) } else { layers.insert(cam, at: 0) }
+        }
+        return Frame(background: env.background, layers: layers)
+    }
+}
+
+/// A look saved under a name, to switch to while recording or streaming.
+public struct SavedScene: Codable, Hashable, Identifiable, Sendable {
+    public var id = UUID()
+    public var name: String
+    public var look: Look
+
+    public init(name: String, look: Look) {
+        self.name = name
+        self.look = look
     }
 }
 
@@ -180,6 +296,8 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public var recordingControls = true
     /// How many bits the recording spends (the raw screen and camera files).
     public var quality: RecordingQuality = .high
+    /// Scenes saved by name, to switch between.
+    public var scenes: [SavedScene] = []
     /// The microphone's name, to find it again if its ID changes (some USB mics).
     public var microphoneName: String?
     public var camera = true
@@ -205,7 +323,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, micFilters, appAudio, recordingControls, quality, camera, cameraID
+        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, micFilters, appAudio, recordingControls, quality, scenes, camera, cameraID
         case displayID, windowID, region, outputFolder, lowPowerPreview, hotkeys
         case microphoneName, cameraResolution, appBundleID, showSelf
     }
@@ -225,6 +343,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         appAudio = c.decode(.appAudio, or: d.appAudio)
         recordingControls = c.decode(.recordingControls, or: d.recordingControls)
         quality = c.decode(.quality, or: d.quality)
+        scenes = c.decode(.scenes, or: [])
         camera = c.decode(.camera, or: d.camera)
         cameraID = c.decode(.cameraID, or: nil)
         displayID = c.decode(.displayID, or: nil)

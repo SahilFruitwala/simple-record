@@ -255,6 +255,7 @@ struct RecorderInspector: View {
                 VStack(alignment: .leading, spacing: 24) {
                     switch tab {
                     case .scene:
+                        ScenesPanel()
                         inspector([.scene])
                         StudioPanel()
                     case .camera: inspector([.camera])

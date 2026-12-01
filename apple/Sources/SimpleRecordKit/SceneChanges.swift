@@ -6,9 +6,12 @@ public struct SceneChange: Codable, Hashable, Sendable {
     public var time: Double
     public var scene: SceneTemplate
     public var pip: PipSpec
+    /// The whole scene switched to (arrangement, style, layers), when it
+    /// was more than a layout or camera change.
+    public var look: Look?
 
-    public init(time: Double, scene: SceneTemplate, pip: PipSpec) {
-        self.time = time; self.scene = scene; self.pip = pip
+    public init(time: Double, scene: SceneTemplate, pip: PipSpec, look: Look? = nil) {
+        self.time = time; self.scene = scene; self.pip = pip; self.look = look
     }
 }
 
@@ -21,8 +24,13 @@ extension EditProject {
     public func look(at s: Double) -> Look {
         var l = look
         if let c = sceneChanges.last(where: { $0.time <= s }) {
-            l.scene = c.scene
-            l.pip = c.pip
+            if let full = c.look {
+                l = l.taking(sceneOf: full)
+            } else {
+                l.scene = c.scene
+                l.pip = c.pip
+                l.arrangement = nil
+            }
         }
         return l
     }
@@ -35,7 +43,7 @@ extension EditProject {
         guard p < 1 else { return nil }
         let from = look(at: sceneChanges[i].time - 1e-6)
         // A cut is for a new layout; moving the camera bubble still glides.
-        if look.transition == .cut, from.scene != sceneChanges[i].scene { return nil }
+        if look.transition == .cut, from.layoutDiffers(look(at: sceneChanges[i].time)) { return nil }
         return (from, p)
     }
 
@@ -48,7 +56,7 @@ extension EditProject {
         let from = t.from.frame(w: width, h: height, screenAspect: rec.screenAspect,
                                 camAspect: rec.cameraAspect, hasCamera: rec.hasCamera)
         // A fade is for a new layout; moving the camera bubble still glides.
-        if look.transition == .fade, t.from.scene != look(at: s).scene {
+        if look.transition == .fade, t.from.layoutDiffers(look(at: s)) {
             return Frame.crossfade(from, to, easeInOut(t.progress))
         }
         return Frame.blend(from, to, easeInOut(t.progress))

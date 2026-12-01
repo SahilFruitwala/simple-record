@@ -24,6 +24,7 @@ struct LookInspector: View {
         VStack(alignment: .leading, spacing: 24) {
             if pages.contains(.scene) {
                 InspectorSection("Layout") { SceneGallery(look: $look) }
+                InspectorSection("Arrange freely") { ArrangementControls(look: $look) }
                 InspectorSection("Switching layouts") {
                     VStack(alignment: .leading, spacing: 8) {
                         Picker("Transition", selection: $look.transition) {
@@ -41,14 +42,14 @@ struct LookInspector: View {
                     }
                 }
                 InspectorSection("Frame shape") { CanvasPicker(look: $look).disabled(lockCanvas) }
-                if look.scene.usesScreenLayer {
+                if look.usesScreen {
                     InspectorSection("Screen frame") { DevicePicker(device: $look.device) }
                 }
             }
             if pages.contains(.camera) {
-                if hasCamera && look.scene.usesCamera {
+                if hasCamera && look.usesCamera {
                     InspectorSection(pages.count == 1 ? "" : "Camera") {
-                        CameraControls(pip: $look.pip, hasPip: look.scene.hasPip, cameras: cameras, cameraID: $cameraID)
+                        CameraControls(pip: $look.pip, hasPip: look.hasPip, cameras: cameras, cameraID: $cameraID)
                     }
                 } else if pages.count == 1 {
                     EmptyNote(symbol: "video.slash",
@@ -125,7 +126,7 @@ struct SceneGallery: View {
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
             ForEach(SceneTemplate.allCases) { scene in
-                let selected = look.scene == scene
+                let selected = look.scene == scene && look.arrangement == nil
                 Button {
                     withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { look.choose(scene) }
                 } label: {

@@ -104,6 +104,7 @@ final class EditorModel {
         // A layout change glides in the preview, as it does while recording.
         let glide = old.flatMap { o -> EditProject? in
             o.look.canvas == project.look.canvas && (o.look.scene != project.look.scene || o.look.pip != project.look.pip
+                || o.look.arrangement != project.look.arrangement
                 || o.look.background != project.look.background) ? o : nil
         }
         box.current = ProjectRenderState(project: project, log: log, cursors: cursors, compositor: compositor,

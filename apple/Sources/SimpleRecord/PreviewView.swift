@@ -135,7 +135,7 @@ struct PreviewStage: View {
     private func cameraDrag(size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { v in
-                guard model.settings.look.scene.hasPip, model.settings.camera else { return }
+                guard model.settings.look.hasPip, model.settings.camera else { return }
                 if !model.draggingCamera {
                     guard hitsCamera(v.startLocation, size: size) else { return }
                 }

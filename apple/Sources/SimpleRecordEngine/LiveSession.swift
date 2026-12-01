@@ -147,7 +147,7 @@ public final class LiveSession: @unchecked Sendable {
     }
 
     public func updateCamera(_ s: RecorderSettings) throws {
-        if s.camera && s.look.scene.usesCamera {
+        if s.camera && s.look.usesCamera {
             try camera.start(deviceID: s.cameraID, resolution: s.cameraResolution)
         } else if recorder == nil {
             camera.stop()
@@ -169,12 +169,21 @@ public final class LiveSession: @unchecked Sendable {
         let screenSize = screenFrame.size ?? screen.display.map { ($0.width, $0.height) } ?? (2560, 1600)
         let camSize = cameraFrame.size
         let hasCamera = s.camera && camSize != nil
-        if let r = recorder, let last = sceneLog.last.map({ ($0.scene, $0.pip) }) ?? recordedLook.map({ ($0.scene, $0.pip) }),
-           last.0 != s.look.scene || last.1 != s.look.pip {
-            let t = r.elapsed
-            // A drag or slider sends many updates: fold those within the glide into one switch.
-            if let prev = sceneLog.last, t - prev.time < sceneTransition { sceneLog.removeLast() }
-            sceneLog.append(SceneChange(time: t, scene: s.look.scene, pip: s.look.pip))
+        if let r = recorder, let base = recordedLook {
+            var last = base
+            if let c = sceneLog.last {
+                if let full = c.look {
+                    last = base.taking(sceneOf: full)
+                } else {
+                    last.scene = c.scene; last.pip = c.pip; last.arrangement = nil
+                }
+            }
+            if last.sceneDiffers(s.look) {
+                let t = r.elapsed
+                // A drag or slider sends many updates: fold those within the glide into one switch.
+                if let prev = sceneLog.last, t - prev.time < sceneTransition { sceneLog.removeLast() }
+                sceneLog.append(SceneChange(time: t, scene: s.look.scene, pip: s.look.pip, look: s.look))
+            }
         }
         let videoPaths = OverlayLayer.videoPaths(s.look.overlays)
         let feedKeys = OverlayLayer.feedKeys(s.look.overlays)
@@ -182,7 +191,7 @@ public final class LiveSession: @unchecked Sendable {
         feeds.run(feedKeys, mainCameraID: camera.deviceID)
         renderQueue.async { [self] in
             // Cut and fade are for a new layout; dragging the camera or styling it still glides.
-            let style: TransitionStyle = s.look.scene != look.scene ? s.look.transition : .move
+            let style: TransitionStyle = s.look.layoutDiffers(look) ? s.look.transition : .move
             look = s.look
             hasMovingLayers = !videoPaths.isEmpty || !feedKeys.isEmpty
             lastPreview = nil

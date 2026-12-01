@@ -27,7 +27,7 @@ final class AppModel {
             } else {
                 if settings.camera != oldValue.camera || settings.cameraID != oldValue.cameraID
                     || settings.cameraResolution != oldValue.cameraResolution
-                    || settings.look.scene != oldValue.look.scene {
+                    || settings.look.scene != oldValue.look.scene || settings.look.arrangement != oldValue.look.arrangement {
                     try? session.updateCamera(settings)
                 }
                 session.show(settings, dragging: draggingCamera)
@@ -52,16 +52,55 @@ final class AppModel {
         settings.look = next
         nextLook = next
     }
-    /// Picks the next (or previous) layout template: the staged one in
-    /// studio mode, else the live one. The frame shape stays while recording.
+    /// Picks the next (or previous) scene: the layout templates, then the
+    /// saved scenes; the staged one in studio mode, else the live one. The
+    /// frame shape stays while recording.
     func stepScene(_ by: Int) {
-        var l = studio ? nextLook : settings.look
-        let all = SceneTemplate.allCases
-        let i = all.firstIndex(of: l.scene) ?? 0
-        let (canvas, chosen) = (l.canvas, l.canvasChosen)
-        l.choose(all[(i + by + all.count) % all.count])
-        if status.recording { l.canvas = canvas; l.canvasChosen = chosen }
+        let l = studio ? nextLook : settings.look
+        let templates = SceneTemplate.allCases
+        let count = templates.count + settings.scenes.count
+        let i: Int
+        if let s = currentScene, let j = settings.scenes.firstIndex(where: { $0.id == s.id }) {
+            i = templates.count + j
+        } else {
+            i = templates.firstIndex(of: l.scene) ?? 0
+        }
+        let next = (i + by + count) % count
+        if next < templates.count {
+            var t = l
+            let (canvas, chosen) = (t.canvas, t.canvasChosen)
+            t.choose(templates[next])
+            if status.recording { t.canvas = canvas; t.canvasChosen = chosen }
+            if studio { nextLook = t } else { settings.look = t }
+        } else {
+            applyScene(settings.scenes[next - templates.count].id)
+        }
+    }
+
+    /// The saved scene the live look (the staged one in studio mode) is now.
+    var currentScene: SavedScene? {
+        let l = studio ? nextLook : settings.look
+        return settings.scenes.first { !l.sceneDiffers($0.look) }
+    }
+
+    /// Switches to a saved scene (stages it in studio mode). Its frame shape
+    /// comes too, unless recording.
+    func applyScene(_ id: UUID) {
+        guard let saved = settings.scenes.first(where: { $0.id == id }) else { return }
+        var l = (studio ? nextLook : settings.look).taking(sceneOf: saved.look)
+        if !status.recording {
+            l.canvas = saved.look.canvas
+            l.canvasChosen = saved.look.canvasChosen
+        }
         if studio { nextLook = l } else { settings.look = l }
+    }
+
+    /// Saves the live look (the staged one in studio mode) as a new scene.
+    func saveCurrentScene() {
+        let l = studio ? nextLook : settings.look
+        var n = settings.scenes.count + 1
+        while settings.scenes.contains(where: { $0.name == "Scene \(n)" }) { n += 1 }
+        settings.scenes.append(SavedScene(name: "Scene \(n)", look: l))
     }
 
     /// The announcement being set up in the sidebar, remembered between launches.

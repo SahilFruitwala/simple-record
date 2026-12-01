@@ -507,3 +507,63 @@ final class QualityTests: XCTestCase {
         XCTAssertEqual(s.micFilters, MicFilterSettings())
     }
 }
+
+final class ArrangementTests: XCTestCase {
+    func testStartsWhereTheTemplatePutsThings() {
+        let env = Env(w: 1920, h: 1080, screenAspect: 16.0 / 10.0)
+        let a = Arrangement.from(.sideBySide, env)
+        var look = Look()
+        look.scene = .sideBySide
+        let t = look.frame(w: 1920, h: 1080, screenAspect: 1.6, camAspect: 16.0 / 9.0, hasCamera: true)
+        look.arrangement = a
+        let f = look.frame(w: 1920, h: 1080, screenAspect: 1.6, camAspect: 16.0 / 9.0, hasCamera: true)
+        XCTAssertEqual(f.layers.map(\.key), t.layers.map(\.key))
+        for (x, y) in zip(f.layers, t.layers) {
+            XCTAssertEqual(x.rect.x, y.rect.x, accuracy: 2)
+            XCTAssertEqual(x.rect.w, y.rect.w, accuracy: 2)
+        }
+    }
+
+    func testFreeBoxesHideOrderAndStayInside() {
+        var look = Look()
+        look.arrangement = Arrangement(screen: Rect(x: 0, y: 0, w: 1, h: 1), camera: Rect(x: 0.9, y: 0.9, w: 0.5, h: 0.5)).normalized
+        var f = look.frame(w: 1000, h: 1000, screenAspect: 1, camAspect: 1, hasCamera: true)
+        XCTAssertEqual(f.layers.map(\.key), ["screen", "camera"])
+        XCTAssertLessThanOrEqual(f.layers[1].rect.maxX, 1000.5)
+        look.arrangement?.cameraOnTop = false
+        f = look.frame(w: 1000, h: 1000, screenAspect: 1, camAspect: 1, hasCamera: true)
+        XCTAssertEqual(f.layers.map(\.key), ["camera", "screen"])
+        look.arrangement?.screen = nil
+        XCTAssertFalse(look.usesScreen)
+        XCTAssertEqual(look.frame(w: 1000, h: 1000, screenAspect: 1, camAspect: 1, hasCamera: false).layers.count, 0)
+        look.choose(.screenCam)
+        XCTAssertNil(look.arrangement)
+    }
+
+    func testSceneSwitchCarriesTheWholeScene() {
+        var rec = RecordingInfo(fps: 60, duration: 10, screenWidth: 1920, screenHeight: 1080, cameraWidth: 1280, cameraHeight: 720)
+        rec.micTrack = nil
+        var p = EditProject(name: "t", recording: rec, look: Look())
+        var other = Look()
+        other.scene = .split
+        other.background = Background.presets[3].1
+        other.arrangement = Arrangement(screen: Rect(x: 0, y: 0, w: 0.5, h: 0.5))
+        other.zoomLevel = 3
+        p.sceneChanges = [SceneChange(time: 5, scene: .split, pip: other.pip, look: other)]
+        XCTAssertNil(p.look(at: 4).arrangement)
+        let after = p.look(at: 6)
+        XCTAssertEqual(after.arrangement, other.arrangement)
+        XCTAssertEqual(after.background, other.background)
+        XCTAssertEqual(after.zoomLevel, Look().zoomLevel) // not a scene setting
+    }
+
+    func testSavedScenesRoundTrip() throws {
+        var s = RecorderSettings()
+        var l = Look()
+        l.arrangement = Arrangement(camera: Rect(x: 0.1, y: 0.1, w: 0.3, h: 0.3))
+        s.scenes = [SavedScene(name: "Talk", look: l)]
+        let back = try JSONDecoder().decode(RecorderSettings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(back.scenes, s.scenes)
+        XCTAssertFalse(back.scenes[0].look.sceneDiffers(l))
+    }
+}
