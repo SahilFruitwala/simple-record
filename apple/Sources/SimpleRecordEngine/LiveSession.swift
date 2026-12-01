@@ -62,6 +62,7 @@ public final class LiveSession: @unchecked Sendable {
     private let screenFrame = LatestFrame()
     private let levels = AudioLevels()
     private let cameraFrame = LatestFrame()
+    private let micFilter = LiveMicFilter()
 
     // Render queue state.
     private let renderQueue = DispatchQueue(label: "live.render", qos: .userInteractive)
@@ -112,10 +113,14 @@ public final class LiveSession: @unchecked Sendable {
         feeds.onFrame = { [weak self] key, pb, t in
             self?.recorder?.feedFrame(key, pb, at: t)
         }
-        screen.onAudio = { [weak self] sb, kind in
-            self?.levels.update(sb, kind: kind)
-            self?.recorder?.audio(sb, kind: kind)
-            if self?.liveRunning == true { self?.liveAudioIn(sb, kind: kind) }
+        screen.onAudio = { [weak self] raw, kind in
+            guard let self else { return }
+            // The mic is filtered (or muted) once, before the meters, the
+            // file and live outputs, so every output hears the same voice.
+            let sb = kind == .microphone ? self.micFilter.process(raw) : raw
+            self.levels.update(sb, kind: kind)
+            self.recorder?.audio(sb, kind: kind, delay: kind == .microphone ? self.micFilter.latency : 0)
+            if self.liveRunning { self.liveAudioIn(sb, kind: kind) }
         }
     }
 
@@ -146,6 +151,12 @@ public final class LiveSession: @unchecked Sendable {
             camera.stop()
             cameraFrame.value = nil
         }
+    }
+
+    /// The mic filters and mute, applied from the next buffer (any time,
+    /// recording or not).
+    public func setMicFilters(_ settings: MicFilterSettings, muted: Bool) {
+        micFilter.set(settings, muted: muted)
     }
 
     // MARK: Scene
@@ -479,7 +490,7 @@ public final class LiveSession: @unchecked Sendable {
         let r = try RawRecorder(files: files, fps: s.fps, screenSize: (screenSize.0 & ~1, screenSize.1 & ~1),
                                 cameraSize: camSize, systemAudio: s.systemAudio, microphone: s.microphone,
                                 firstScreen: screenFrame.value, firstCamera: s.camera ? cameraFrame.value : nil,
-                                feedSizes: feeds.frameSizes(), cleanMic: s.cleanMic)
+                                feedSizes: feeds.frameSizes())
         recorder = r
         Log.record.info("Recording \(files.folder.lastPathComponent, privacy: .public): screen \(screenSize.0)x\(screenSize.1), camera \(camSize != nil), \(s.fps) fps")
         cursorLog = []

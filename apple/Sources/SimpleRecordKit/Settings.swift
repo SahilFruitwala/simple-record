@@ -172,8 +172,8 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public var systemAudio = true
     public var microphone = true
     public var microphoneID: String?
-    /// Clean up the mic as it's recorded (low cut, gate, compressor).
-    public var cleanMic = false
+    /// Filters on the microphone as it's recorded (and streamed).
+    public var micFilters = MicFilterSettings()
     /// The microphone's name, to find it again if its ID changes (some USB mics).
     public var microphoneName: String?
     public var camera = true
@@ -199,7 +199,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, cleanMic, camera, cameraID
+        case look, fps, longSide, codec, container, systemAudio, microphone, microphoneID, micFilters, camera, cameraID
         case displayID, windowID, region, outputFolder, lowPowerPreview, hotkeys
         case microphoneName, cameraResolution, appBundleID, showSelf
     }
@@ -215,7 +215,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         systemAudio = c.decode(.systemAudio, or: d.systemAudio)
         microphone = c.decode(.microphone, or: d.microphone)
         microphoneID = c.decode(.microphoneID, or: nil)
-        cleanMic = c.decode(.cleanMic, or: false)
+        micFilters = c.decode(.micFilters, or: d.micFilters)
         camera = c.decode(.camera, or: d.camera)
         cameraID = c.decode(.cameraID, or: nil)
         displayID = c.decode(.displayID, or: nil)
@@ -235,6 +235,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         s.fps = [24, 25, 30, 50, 60, 120].min { abs($0 - self.fps) < abs($1 - self.fps) } ?? 60
         s.longSide = s.longSide.clamped(640, 7680)
         s.look = s.look.normalized
+        s.micFilters = s.micFilters.normalized
         return s
     }
 }

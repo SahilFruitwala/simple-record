@@ -20,6 +20,7 @@ final class AppModel {
             }
             save()
             if settings.hotkeys != oldValue.hotkeys { hotkeys?.register(settings.hotkeys) }
+            if settings.micFilters != oldValue.micFilters { applyMic() }
             if sourcesChanged(from: oldValue) && !status.recording {
                 Task { await restartSources() }
             } else {
@@ -97,6 +98,15 @@ final class AppModel {
         }
     }
     @ObservationIgnored private let monitor = MicMonitor()
+    /// Silences the microphone in the recording and streams (not saved).
+    var micMuted = false {
+        didSet { if micMuted != oldValue { applyMic() } }
+    }
+
+    func applyMic() {
+        session.setMicFilters(settings.micFilters, muted: micMuted)
+    }
+
     var displays: [DisplayInfo] = []
     var windows: [WindowInfo] = []
     var showWelcome = false
@@ -160,6 +170,7 @@ final class AppModel {
             settings.microphoneID = same.id
         }
         screenAccess = CGPreflightScreenCaptureAccess()
+        applyMic()
         startStatusTimer()
         hotkeys = GlobalHotkeys { [weak self] action in
             switch action {

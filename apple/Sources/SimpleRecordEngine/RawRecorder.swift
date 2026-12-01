@@ -19,8 +19,6 @@ final class RawRecorder: @unchecked Sendable {
     let feedFiles: [String: String]
     private let queue = DispatchQueue(label: "record.write", qos: .userInitiated)
     let systemAudioTrack: Int?
-    /// Cleans up the mic as it's recorded, when asked.
-    private let micFilter: LiveMicFilter?
     /// System audio is heard this long after it's captured: shift it later.
     private let outputLatency = CMTime(seconds: min(OutputLatency.seconds() ?? 0, 0.5), preferredTimescale: 48000)
     let micTrack: Int?
@@ -34,8 +32,7 @@ final class RawRecorder: @unchecked Sendable {
 
     init(files: ProjectFiles, fps: Int, screenSize: (Int, Int), cameraSize: (Int, Int)?, systemAudio: Bool,
          microphone: Bool, firstScreen: CVPixelBuffer?, firstCamera: CVPixelBuffer?,
-         feedSizes: [String: (Int, Int)] = [:], cleanMic: Bool = false) throws {
-        micFilter = cleanMic ? LiveMicFilter() : nil
+         feedSizes: [String: (Int, Int)] = [:]) throws {
         self.files = files
         self.fps = fps
         try files.create()
@@ -124,13 +121,15 @@ final class RawRecorder: @unchecked Sendable {
         queue.async { w.append(frame.value, at: t) }
     }
 
-    func audio(_ sb: CMSampleBuffer, kind: ScreenCapture.AudioKind) {
+    /// `delay`: how late `sb` already is (the mic filters' look-ahead), so
+    /// it is put back in step with the picture.
+    func audio(_ sb: CMSampleBuffer, kind: ScreenCapture.AudioKind, delay: Double = 0) {
         guard let track = kind == .system ? systemAudioTrack : micTrack,
               recordingTime(sb.presentationTimeStamp) != nil else { return }
         lock.lock(); var offset = start + pausedTotal; lock.unlock()
         if kind == .system { offset = offset - outputLatency }
-        let source = kind == .microphone ? micFilter?.process(sb) ?? sb : sb
-        guard let shifted = source.shifted(by: offset) else { return }
+        if delay > 0 { offset = offset + CMTime(seconds: delay, preferredTimescale: 48000) }
+        guard let shifted = sb.shifted(by: offset) else { return }
         queue.async { self.screen.appendAudio(shifted, track: track) }
     }
 

@@ -106,21 +106,101 @@ struct AudioSettings: View {
     var body: some View {
         @Bindable var model = model
         Form {
-            Toggle("Record system audio", isOn: $model.settings.systemAudio)
-            Toggle("Record the microphone", isOn: $model.settings.microphone)
+            Section {
+                Toggle("Record system audio", isOn: $model.settings.systemAudio)
+                Toggle("Record the microphone", isOn: $model.settings.microphone)
+                if model.settings.microphone {
+                    Picker("Microphone", selection: $model.settings.microphoneID) {
+                        Text("Default").tag(String?.none)
+                        ForEach(model.microphones) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                }
+            }
+            .disabled(model.status.recording)
             if model.settings.microphone {
-                Picker("Microphone", selection: $model.settings.microphoneID) {
-                    Text("Default").tag(String?.none)
-                    ForEach(model.microphones) { Text($0.name).tag(Optional($0.id)) }
-                }
-                Toggle(isOn: $model.settings.cleanMic) {
-                    Text("Clean up the mic while recording")
-                    Text("Low cut, noise gate and compressor, applied as you record. The editor's Enhance adds voice isolation.")
-                }
+                MicFilterSections(filters: $model.settings.micFilters, muted: $model.micMuted)
             }
         }
         .formStyle(.grouped)
-        .disabled(model.status.recording)
+        .frame(minHeight: 420)
+    }
+}
+
+/// The microphone filters, in the order they run (sections of a Form).
+/// They apply at once, recording or not, to the file, the meters and streams.
+struct MicFilterSections: View {
+    @Binding var filters: MicFilterSettings
+    @Binding var muted: Bool
+
+    var body: some View {
+        Group {
+            Section {
+                Toggle("Mute the microphone", isOn: $muted)
+                HStack {
+                    Button("Clean Up") { filters = .clean }
+                        .help("Low cut, noise gate and compressor: a good start for most mics")
+                    Button("Off") { filters = MicFilterSettings() }
+                    Spacer()
+                }
+            } header: {
+                Text("Microphone filters")
+            } footer: {
+                Text("Applied as you record and stream. The editor's Enhance adds voice isolation.")
+            }
+            Section {
+                Toggle("Low cut", isOn: $filters.lowCut)
+                    .help("Removes rumble and desk knocks")
+                if filters.lowCut {
+                    slider("Below", $filters.lowCutHz, 40...300, unit: "Hz",
+                           help: "80 Hz suits most voices; up to 120 Hz for a deep voice close to the mic")
+                }
+                Toggle("Noise gate", isOn: $filters.gate)
+                    .help("Silences the mic between words")
+                if filters.gate {
+                    slider("Opens at", $filters.gateDB, -80...(-10), unit: "dB",
+                           help: "The mic is muted while it is quieter than this")
+                }
+                Toggle("Voice EQ", isOn: $filters.eq)
+                    .help("Shapes the tone of the voice: warmth, presence and air")
+                if filters.eq {
+                    slider("Warmth (150 Hz)", $filters.eqLowDB, -12...12, unit: "dB")
+                    slider("Presence (3.5 kHz)", $filters.eqMidDB, -12...12, unit: "dB")
+                    slider("Air (10 kHz)", $filters.eqHighDB, -12...12, unit: "dB")
+                }
+                Toggle("De-esser", isOn: $filters.deess)
+                    .help("Turns down sharp \"s\" sounds")
+                if filters.deess {
+                    slider("Threshold", $filters.deessDB, -60...(-5), unit: "dB",
+                           help: "Sibilance louder than this is turned down; lower is stronger")
+                }
+                Toggle("Compressor", isOn: $filters.compressor)
+                    .help("Evens out loud and quiet speech")
+                if filters.compressor {
+                    slider("Threshold", $filters.compThresholdDB, -60...0, unit: "dB",
+                           help: "Speech louder than this is turned down")
+                    slider("Ratio", $filters.compRatio, 1...20, unit: ": 1",
+                           help: "How much: at 3 : 1, 3 dB over the threshold comes out as 1 dB")
+                    slider("Makeup gain", $filters.compMakeupDB, 0...24, unit: "dB",
+                           help: "Turns everything back up after compressing")
+                }
+                Toggle("Auto level", isOn: $filters.level)
+                    .help("Keeps your voice at a steady loudness, with a limiter so it never clips")
+            }
+        }
+    }
+
+    private func slider(_ title: String, _ value: Binding<Float>, _ range: ClosedRange<Float>, unit: String,
+                        help: String? = nil) -> some View {
+        LabeledContent(title) {
+            HStack {
+                Slider(value: value, in: range)
+                Text("\(value.wrappedValue, specifier: "%.0f") \(unit)")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(width: 64, alignment: .trailing)
+            }
+        }
+        .help(help ?? "")
     }
 }
 

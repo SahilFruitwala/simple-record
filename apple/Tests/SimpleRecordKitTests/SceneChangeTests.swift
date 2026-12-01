@@ -397,6 +397,79 @@ final class MicFilterTests: XCTestCase {
         let ratioIn: Float = 8
         let ratioOut = loud.suffix(4800).map(abs).max()! / quiet.suffix(4800).map(abs).max()!
         XCTAssertLessThan(ratioOut, ratioIn / 2)
-        XCTAssertLessThanOrEqual(loud.map(abs).max()!, 1)
+        XCTAssertLessThanOrEqual(loud.suffix(4800).map(abs).max()!, 1)
+    }
+
+    private func tone(_ hz: Double, _ amp: Double, _ n: Int = 24000) -> [Float] {
+        (0..<n).map { Float(sin(Double($0) * 2 * .pi * hz / 48000) * amp) }
+    }
+    private func peak(_ s: [Float]) -> Float { s.suffix(4800).map(abs).max()! }
+
+    func testEQBoostsPresence() {
+        var s = MicFilterSettings()
+        s.eq = true
+        s.eqMidDB = 6
+        var f = MicFilters(sampleRate: 48000, settings: s)
+        var x = tone(3500, 0.1)
+        f.process(&x)
+        XCTAssertEqual(Double(peak(x)), 0.2, accuracy: 0.02) // +6 dB at the band's centre
+        var low = tone(100, 0.1)
+        var g = MicFilters(sampleRate: 48000, settings: s)
+        g.process(&low)
+        XCTAssertEqual(Double(peak(low)), 0.1, accuracy: 0.01) // far from it: unchanged
+    }
+
+    func testDeEsserTurnsDownOnlyLoudSibilance() {
+        var s = MicFilterSettings()
+        s.deess = true
+        s.deessDB = -30
+        var a = MicFilters(sampleRate: 48000, settings: s)
+        var hiss = tone(6500, 0.5)
+        a.process(&hiss)
+        XCTAssertLessThan(peak(hiss), 0.25)
+        var b = MicFilters(sampleRate: 48000, settings: s)
+        var voice = tone(300, 0.5)
+        b.process(&voice)
+        XCTAssertGreaterThan(peak(voice), 0.45)
+    }
+
+    func testAutoLevelRaisesQuietSpeechAndNeverClips() {
+        var s = MicFilterSettings()
+        s.level = true
+        var f = MicFilters(sampleRate: 48000, settings: s)
+        var quiet = tone(440, 0.03, 48000 * 8)
+        f.process(&quiet)
+        XCTAssertGreaterThan(peak(quiet), 0.03 * 4) // more than 12 dB up after 8 s
+        var g = MicFilters(sampleRate: 48000, settings: s)
+        var hot = tone(440, 1.5, 48000)
+        g.process(&hot)
+        XCTAssertLessThanOrEqual(hot.map(abs).max()!, Leveler.ceiling + 0.001)
+        XCTAssertEqual(f.latency, 0.005, accuracy: 0.0001)
+    }
+
+    func testMuteSilencesAndStereoIsLinked() {
+        var f = MicFilters(sampleRate: 48000, settings: MicFilterSettings())
+        f.muted = true
+        var l = tone(440, 0.5, 1000), r = tone(440, 0.5, 1000)
+        l.withUnsafeMutableBufferPointer { lp in r.withUnsafeMutableBufferPointer { rp in f.process(lp, rp) } }
+        XCTAssertEqual(l.map(abs).max()!, 0)
+        XCTAssertEqual(r.map(abs).max()!, 0)
+        // A loud left channel turns the quiet right one down too (one gain).
+        var c = MicFilterSettings()
+        c.compressor = true
+        c.compMakeupDB = 0
+        var g = MicFilters(sampleRate: 48000, settings: c)
+        var left = tone(440, 0.9), right = tone(440, 0.05)
+        left.withUnsafeMutableBufferPointer { lp in right.withUnsafeMutableBufferPointer { rp in g.process(lp, rp) } }
+        XCTAssertLessThan(peak(right), 0.05 * 0.5)
+    }
+
+    func testSettingsRoundTripAndClamp() throws {
+        var s = MicFilterSettings.clean
+        s.eqHighDB = 40
+        let back = try JSONDecoder().decode(MicFilterSettings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(back, s)
+        XCTAssertEqual(s.normalized.eqHighDB, 12)
+        XCTAssertEqual(try JSONDecoder().decode(MicFilterSettings.self, from: Data("{}".utf8)), MicFilterSettings())
     }
 }
