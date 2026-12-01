@@ -229,8 +229,33 @@ final class AppModel {
         hotkeys?.register(settings.hotkeys)
         showWelcome = !screenAccess || !UserDefaults.standard.bool(forKey: "welcomed")
         Log.app.info("Launched; screen recording allowed: \(self.screenAccess)")
+        noteLaunch()
+        listenForCommands()
+        let args = CommandLine.arguments
+        if args.contains("--settings") {
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        }
         guard screenAccess else { return }
         await restartSources()
+        if args.contains("--record") && sourcesRunning && !status.recording { start() }
+    }
+
+    /// The last run ended without quitting (a crash or a force quit).
+    var crashedLastTime = false
+
+    /// Notes this launch; finds out whether the last run crashed.
+    private func noteLaunch() {
+        let d = UserDefaults.standard
+        let lastLaunch = d.object(forKey: "lastLaunch") as? Date
+        let quitCleanly = d.object(forKey: "quitCleanly") as? Bool ?? true
+        crashedLastTime = !quitCleanly || (lastLaunch.flatMap { Doctor.lastCrashReport(since: $0) } != nil)
+        d.set(Date(), forKey: "lastLaunch")
+        d.set(false, forKey: "quitCleanly")
+    }
+
+    /// Called as the app quits normally.
+    func noteQuit() {
+        UserDefaults.standard.set(true, forKey: "quitCleanly")
     }
 
     /// Cameras (other than the main one) and displays that can be layers.
@@ -256,13 +281,19 @@ final class AppModel {
     /// Saves a problem report (this run's log, the system and the settings)
     /// to the Desktop and shows it.
     func reportProblem() {
+        crashedLastTime = false
         let settingsText = (try? JSONEncoder().encode(settings)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
         let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
-        do {
-            let url = try Log.report(into: desktop, settings: settingsText)
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch {
-            self.error = "Couldn't save the report: \(error.localizedDescription)"
+        let folder = outputFolder
+        Task {
+            let system = await Doctor.report(outputFolder: folder)
+            do {
+                let url = try Log.report(into: desktop, settings: settingsText, system: system,
+                                         crash: Doctor.lastCrashReport()?.url)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch {
+                self.error = "Couldn't save the report: \(error.localizedDescription)"
+            }
         }
     }
 

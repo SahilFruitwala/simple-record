@@ -6,7 +6,13 @@ import SwiftUI
 @main
 struct SimpleRecordApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel()
+    @State private var model: AppModel
+
+    init() {
+        // `SimpleRecord <command>` runs the command and exits here.
+        CommandLineTool.runIfCommand()
+        _model = State(initialValue: AppModel())
+    }
 
     var body: some SwiftUI.Scene {
         Window("SimpleRecord", id: "main") {
@@ -67,6 +73,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { Self.model?.noteQuit() }
+    }
 }
 
 struct AppCommands: Commands {
@@ -194,6 +204,13 @@ struct ContentView: View {
                 .background(.ultraThinMaterial)
                 .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 1).ignoresSafeArea() }
         }
+        .overlay(alignment: .bottom) {
+            if model.crashedLastTime {
+                CrashBanner(report: { model.reportProblem() }, dismiss: { model.crashedLastTime = false })
+                    .padding(.bottom, 90)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .overlay(alignment: .top) {
             if let e = model.error {
                 ErrorBanner(message: e) { withAnimation(.smooth) { model.error = nil } }
@@ -211,6 +228,26 @@ struct ContentView: View {
         }
         .sheet(isPresented: $model.showWelcome) { WelcomeView().environment(model) }
         .preferredColorScheme(.dark)
+    }
+}
+
+/// After a crash: offers to save a report (with macOS's crash log).
+struct CrashBanner: View {
+    let report: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.bubble.fill").foregroundStyle(.orange)
+            Text("SimpleRecord quit unexpectedly last time. Reporting it helps fix it.").lineLimit(2)
+            Button("Save Report…", action: report)
+            Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(.secondary)
+        }
+        .font(.callout)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
     }
 }
 

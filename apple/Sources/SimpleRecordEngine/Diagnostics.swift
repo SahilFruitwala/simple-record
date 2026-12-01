@@ -11,7 +11,7 @@ public enum Log {
 
     /// Writes this run's log, the system and the settings (no file paths
     /// beyond the project names) to a text file in `folder`; returns it.
-    public static func report(into folder: URL, settings: String) throws -> URL {
+    public static func report(into folder: URL, settings: String, system: String = "", crash: URL? = nil) throws -> URL {
         let store = try OSLogStore(scope: .currentProcessIdentifier)
         let entries = try store.getEntries(matching: NSPredicate(format: "subsystem == %@", subsystem))
         let f = ISO8601DateFormatter()
@@ -21,6 +21,8 @@ public enum Log {
         macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
         App: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")
 
+        \(system)
+
         Settings:
         \(settings)
 
@@ -29,6 +31,9 @@ public enum Log {
         """
         for case let e as OSLogEntryLog in entries {
             text += "\(f.string(from: e.date)) [\(e.category)] \(e.composedMessage)\n"
+        }
+        if let crash, let c = try? String(contentsOf: crash, encoding: .utf8) {
+            text += "\nLast crash (\(crash.lastPathComponent)):\n\(c.prefix(200_000))\n"
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("SimpleRecord Report \(Int(Date().timeIntervalSince1970)).txt")
