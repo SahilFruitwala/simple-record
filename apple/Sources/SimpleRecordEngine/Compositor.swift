@@ -114,12 +114,22 @@ public final class Compositor: @unchecked Sendable {
     /// finished (on a Metal thread).
     public func render(_ snap: RenderSnapshot, textures: TextureProvider, into pb: CVPixelBuffer,
                        done: @escaping @Sendable () -> Void) {
-        guard let target = metal.texture(pb), let cb = metal.queue.makeCommandBuffer() else { done(); return }
+        compose(snap, textures: textures, into: pb) { _ in done() }
+    }
+
+    /// Like `render`, saying what went wrong when the frame couldn't be
+    /// drawn: an export must stop then, not write a broken frame.
+    public func compose(_ snap: RenderSnapshot, textures: TextureProvider, into pb: CVPixelBuffer,
+                        finished: @escaping @Sendable (Error?) -> Void) {
+        guard let target = metal.texture(pb), let cb = metal.queue.makeCommandBuffer() else {
+            finished(EngineError("The graphics processor couldn't take a frame"))
+            return
+        }
         encode(snap, textures: textures, into: target.0, commandBuffer: cb)
-        let keep = (target.1, textures as AnyObject)
-        cb.addCompletedHandler { _ in
+        let keep = Unchecked((target.1, textures as AnyObject))
+        cb.addCompletedHandler { cb in
             withExtendedLifetime(keep) {}
-            done()
+            finished(cb.error)
         }
         cb.commit()
     }
@@ -161,7 +171,7 @@ public final class Compositor: @unchecked Sendable {
         let taps = Self.taps(rOpen, rClose, uvOpen, uvClose, opacity: abs(layer.opacityOpen - layer.opacityClose),
                              textured: content == 0, max: maxTaps)
         var footprint: Int32 = 1
-        if let source, content == 0 {
+        if let source, content == 0 || content == 3 {
             let ratio = max(uvClose.w * Double(source.width) / max(rClose.w, 1),
                             uvClose.h * Double(source.height) / max(rClose.h, 1))
             footprint = ratio < 1.2 ? 1 : Int32(Int(ratio.rounded(.up)).clamped(1, 4))
@@ -189,6 +199,7 @@ public final class Compositor: @unchecked Sendable {
                 u.keyColor = SIMD4<Float>(color(e.keyColor).x, color(e.keyColor).y, color(e.keyColor).z, 1)
                 u.keyParams = SIMD4<Float>(Float(e.similarity), Float(e.smoothness), Float(e.spill), 0)
             }
+            // `FrameFilters.cutOut` leaves premultiplied alpha.
             if e.removeBackground { u.keyParams.w = 1 }
             if e.correctsColor {
                 u.colorAdjust = SIMD4<Float>(Float(e.brightness), Float(e.contrast), Float(e.saturation), 1)

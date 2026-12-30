@@ -173,6 +173,13 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+extension EditProject {
+    /// Movie files the video layers of any of its scenes play.
+    public var videoLayerPaths: [String] {
+        OverlayLayer.videoPaths(look.overlays + sceneChanges.flatMap { $0.look?.overlays ?? [] })
+    }
+}
+
 extension Frame {
     /// `overlays` drawn on top, in order.
     public func adding(_ overlays: [OverlayLayer], w: Double, h: Double) -> Frame {
