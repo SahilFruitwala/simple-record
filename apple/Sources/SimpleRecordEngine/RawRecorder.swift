@@ -50,6 +50,9 @@ final class RawRecorder: @unchecked Sendable {
     /// Sound that isn't heard yet (output latency): a pause may still cut it.
     private var early: [Sound] = []
     private var failed: Set<String> = []
+    /// `finish` has taken over the writers, which work from one place at a
+    /// time: media that comes later is too late.
+    private var handedOver = false
 
     private struct Sound {
         var pcm: PCMSamples
@@ -189,6 +192,7 @@ final class RawRecorder: @unchecked Sendable {
     /// more, so a frame from a pause (or from just before the start) isn't
     /// thrown away: the last one shows from where the recording goes on.
     private func place(_ pb: CVPixelBuffer, from source: String, in writer: MovieWriter, at t: Double) {
+        guard !handedOver else { return }
         let (pauses, stopped) = lock.withLock { (self.pauses, self.stopped) }
         if let stopped, t >= stopped { return }
         if pauses.isPaused {
@@ -201,6 +205,7 @@ final class RawRecorder: @unchecked Sendable {
     }
 
     private func releaseHeld() {
+        guard !handedOver else { return }
         let (pauses, stopped) = lock.withLock { (self.pauses, self.stopped) }
         guard !pauses.isPaused, stopped == nil, let last = pauses.lastResume else { return }
         for (name, writer) in all {
@@ -215,6 +220,7 @@ final class RawRecorder: @unchecked Sendable {
         let heard = seconds(sb.presentationTimeStamp) - delay + (kind == .system ? outputLatency : 0)
         let sound = Unchecked(sb), channels = kind == .system ? 2 : 1
         queue.async {
+            guard !self.handedOver else { return }
             guard let pcm = PCMSamples(sound.value, channels: channels) else {
                 self.note("Some sound came in a format that can't be recorded")
                 return
@@ -243,6 +249,7 @@ final class RawRecorder: @unchecked Sendable {
     }
 
     private func tick() {
+        guard !handedOver else { return }
         let now = seconds(clock())
         placeSound(heardBy: now)
         let at = Self.time(lock.withLock { pauses.recorded(at: stopped ?? now) })
@@ -314,6 +321,7 @@ final class RawRecorder: @unchecked Sendable {
             self.timer?.cancel()
             self.placeSound(heardBy: nil)
             self.held.removeAll()
+            self.handedOver = true
         }
         let end = Self.time(length)
         var failure: Error?
