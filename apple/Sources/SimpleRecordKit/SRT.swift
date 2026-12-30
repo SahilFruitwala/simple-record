@@ -112,6 +112,25 @@ public struct SRTURL: Equatable, Sendable {
 
     public enum Problem: Error, Equatable { case notSRT, noPort, badValue(String) }
 
+    /// A query value without its percent escapes. A stray "%" stays as it
+    /// is: dropping the value would lose a passphrase or stream ID silently.
+    static func unescape(_ s: Substring) -> String {
+        let b = Array(s.utf8)
+        func hex(_ c: UInt8) -> UInt8? { Character(UnicodeScalar(c)).hexDigitValue.map { UInt8($0) } }
+        var out: [UInt8] = []
+        var i = 0
+        while i < b.count {
+            if b[i] == 0x25, i + 2 < b.count, let h = hex(b[i + 1]), let l = hex(b[i + 2]) {
+                out.append(h << 4 | l)
+                i += 3
+            } else {
+                out.append(b[i] == 0x2B ? 0x20 : b[i])
+                i += 1
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
     /// A `key` (from the keychain) is the stream ID when the URL has none.
     public static func parse(_ url: String, key: String = "") -> Result<SRTURL, Problem> {
         let u = url.trimmingCharacters(in: .whitespaces)
@@ -128,8 +147,8 @@ public struct SRTURL: Equatable, Sendable {
         if parts.count > 1 {
             for kv in parts[1].split(separator: "&") {
                 let p = kv.split(separator: "=", maxSplits: 1)
-                let k = String(p[0])
-                let v = p.count > 1 ? (String(p[1]).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? "") : ""
+                let k = p.first.map(String.init) ?? ""
+                let v = p.count > 1 ? unescape(p[1]) : ""
                 switch k {
                 case "streamid": out.streamID = v
                 case "passphrase": out.passphrase = v
@@ -144,7 +163,7 @@ public struct SRTURL: Equatable, Sendable {
             }
         }
         if out.streamID == nil, !key.isEmpty { out.streamID = key }
-        if let p = out.passphrase, !(10...79).contains(p.count) { return .failure(.badValue("passphrase (10 to 79 characters)")) }
+        if let p = out.passphrase, !(10...79).contains(p.utf8.count) { return .failure(.badValue("passphrase (10 to 79 characters)")) }
         guard [16, 24, 32].contains(out.keyLength) else { return .failure(.badValue("pbkeylen (16, 24 or 32)")) }
         out.latencyMs = min(max(out.latencyMs, 20), 8000)
         return .success(out)

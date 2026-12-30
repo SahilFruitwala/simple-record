@@ -262,7 +262,11 @@ public struct RTMPChunkReader {
         func be3(_ o: Int) -> UInt32 { UInt32(d[o]) << 16 | UInt32(d[o + 1]) << 8 | UInt32(d[o + 2]) }
         var tsField: UInt32?
         if fmt <= 2 { tsField = be3(i) }
-        if fmt <= 1 { st.len = Int(be3(i + 3)); st.type = d[i + 6] }
+        if fmt <= 1 {
+            st.len = Int(be3(i + 3)); st.type = d[i + 6]
+            // A new message: what a broken server left unfinished is dropped.
+            st.buf = []
+        }
         if fmt == 0 { st.sid = d[(i + 7)..<(i + 11)].reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) } }
         i += hdr
         if fmt <= 2 { st.extended = tsField == 0xFF_FFFF }
