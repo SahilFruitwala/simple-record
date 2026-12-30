@@ -40,7 +40,7 @@ public enum MicEnhancer {
         ])
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? EngineError("Can't read the microphone") }
-        let source = PCMQueue(output: output, gate: NoiseGate(sampleRate: rate))
+        let source = PCMQueue(output: output, rate: rate, gate: NoiseGate(sampleRate: rate))
 
         // The chain, rendered offline as fast as the CPU allows.
         let engine = AVAudioEngine()
@@ -73,39 +73,87 @@ public enum MicEnhancer {
         try engine.start()
         defer { engine.stop() }
 
-        try? FileManager.default.removeItem(at: files.enhancedMic)
-        let out = try AVAudioFile(forWriting: files.enhancedMic, settings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: rate,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 160_000,
-        ], commonFormat: .pcmFormatFloat32, interleaved: false)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat,
-                                            frameCapacity: engine.manualRenderingMaximumFrameCount) else {
-            throw EngineError("No audio buffer")
-        }
-        let total = AVAudioFramePosition(duration * rate)
-        while engine.manualRenderingSampleTime < total {
-            try Task.checkCancellation()
-            let n = min(AVAudioFrameCount(total - engine.manualRenderingSampleTime), buffer.frameCapacity)
-            let status = try engine.renderOffline(n, to: buffer)
-            guard status == .success else { break }
-            try out.write(from: buffer)
-            progress(Double(engine.manualRenderingSampleTime) / Double(max(total, 1)))
+        // What the units hold back comes out late: render that much more and
+        // drop the start, so the voice stays on the lips.
+        let late = nodes.map(\.auAudioUnit.latency).reduce(0, +)
+        let skip = Int((late * rate).rounded())
+        try await WholeFile.write(to: files.enhancedMic) { part in
+            // The file is finished when it's released, so before it's moved.
+            try autoreleasepool {
+                try render(engine, seconds: duration, skip: skip, to: part, progress: progress)
+            }
+            if reader.status == .failed { throw reader.error ?? EngineError("Can't read the microphone") }
         }
         progress(1)
     }
+
+    /// Writes `seconds` of what the chain makes, without its first `skip` frames.
+    private static func render(_ engine: AVAudioEngine, seconds: Double, skip: Int, to url: URL,
+                               progress: (Double) -> Void) throws {
+        let format = engine.manualRenderingFormat
+        let out = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 160_000,
+        ], commonFormat: .pcmFormatFloat32, interleaved: false)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: engine.manualRenderingMaximumFrameCount) else {
+            throw EngineError("No audio buffer")
+        }
+        let total = AVAudioFramePosition(seconds * format.sampleRate) + AVAudioFramePosition(skip)
+        var skipping = skip
+        var reported = 0.0
+        var waits = 0
+        while engine.manualRenderingSampleTime < total {
+            try Task.checkCancellation()
+            let n = min(AVAudioFrameCount(total - engine.manualRenderingSampleTime), buffer.frameCapacity)
+            switch try engine.renderOffline(n, to: buffer) {
+            case .success:
+                waits = 0
+            case .cannotDoInCurrentContext where waits < 1000:
+                // Busy just now: ask again.
+                waits += 1
+                Thread.sleep(forTimeInterval: 0.001)
+                continue
+            default:
+                throw EngineError("Couldn't process the microphone")
+            }
+            var frames = Int(buffer.frameLength)
+            if skipping > 0, let samples = buffer.floatChannelData?[0] {
+                let drop = min(skipping, frames)
+                skipping -= drop
+                frames -= drop
+                memmove(samples, samples + drop, frames * MemoryLayout<Float>.size)
+                buffer.frameLength = AVAudioFrameCount(frames)
+            }
+            if frames > 0 { try out.write(from: buffer) }
+            let done = Double(engine.manualRenderingSampleTime) / Double(max(total, 1))
+            if done - reported >= 0.005 {
+                reported = done
+                progress(done)
+            }
+        }
+    }
 }
 
-/// Feeds PCM from an asset reader to the render callback, a block at a time.
+/// Feeds PCM from an asset reader to the render callback, a block at a time,
+/// each sample at its own time: a microphone that started late or dropped out
+/// has silence there, not everything after it moved up.
 private final class PCMQueue: @unchecked Sendable {
     let output: AVAssetReaderTrackOutput
     private var pending: [Float] = []
     private var offset = 0
     private var done = false
     private var gate: NoiseGate
+    private let rate: Double
+    /// Samples handed out or waiting, since the recording's start.
+    private var position = 0
+    /// Samples of silence before `pending`.
+    private var silence = 0
 
-    init(output: AVAssetReaderTrackOutput, gate: NoiseGate) { self.output = output; self.gate = gate }
+    init(output: AVAssetReaderTrackOutput, rate: Double, gate: NoiseGate) {
+        self.output = output; self.rate = rate; self.gate = gate
+    }
 
     func fill(_ list: UnsafeMutableAudioBufferListPointer, frames: Int) {
         guard let dst = list[0].mData?.assumingMemoryBound(to: Float.self) else { return }
@@ -117,6 +165,13 @@ private final class PCMQueue: @unchecked Sendable {
                     return
                 }
             }
+            if silence > 0 {
+                let n = min(frames - written, silence)
+                for i in 0..<n { dst[written + i] = 0 }
+                silence -= n
+                written += n
+                continue
+            }
             let n = min(frames - written, pending.count - offset)
             pending.withUnsafeBufferPointer { src in
                 for i in 0..<n { dst[written + i] = src[offset + i] }
@@ -127,16 +182,32 @@ private final class PCMQueue: @unchecked Sendable {
     }
 
     private func refill() -> Bool {
-        guard let sb = output.copyNextSampleBuffer() else { done = true; return false }
-        var samples: [Float] = []
-        try? sb.withAudioBufferList { abl, _ in
-            guard let b = abl.first, let data = b.mData else { return }
-            let n = Int(b.mDataByteSize) / MemoryLayout<Float>.size
-            samples = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: n))
+        while let sb = output.copyNextSampleBuffer() {
+            var samples: [Float] = []
+            try? sb.withAudioBufferList { abl, _ in
+                guard let b = abl.first, let data = b.mData else { return }
+                let n = Int(b.mDataByteSize) / MemoryLayout<Float>.size
+                samples = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: n))
+            }
+            let start = sb.presentationTimeStamp.seconds
+            if start.isFinite {
+                // Under 10 ms is rounding, not a gap.
+                let gap = Int((start * rate).rounded()) - position
+                if gap > Int(rate / 100) {
+                    silence = gap
+                    position += gap
+                } else if gap < -Int(rate / 100) {
+                    samples.removeFirst(min(-gap, samples.count))
+                }
+            }
+            guard !samples.isEmpty else { continue }
+            position += samples.count
+            gate.process(&samples)
+            pending = samples
+            offset = 0
+            return true
         }
-        gate.process(&samples)
-        pending = samples
-        offset = 0
-        return true
+        done = true
+        return false
     }
 }

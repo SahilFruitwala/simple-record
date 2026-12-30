@@ -20,7 +20,17 @@ public final class FrameFilters: @unchecked Sendable {
     private var lastCamera: (input: CVPixelBuffer, output: CVPixelBuffer)?
 
     public init(metal: MetalContext = .shared) {
-        context = CIContext(mtlDevice: metal.device, options: [.cacheIntermediates: false, .name: "FrameFilters"])
+        // No colour management: these work on the pixels as they are, and
+        // the compositor reads what comes out as it reads any other frame.
+        // Converting would shift the whole screen while a blur is up.
+        context = CIContext(mtlDevice: metal.device, options: [
+            .cacheIntermediates: false, .name: "FrameFilters",
+            .workingColorSpace: NSNull(), .outputColorSpace: NSNull(),
+        ])
+    }
+
+    private func image(_ pb: CVPixelBuffer) -> CIImage {
+        CIImage(cvPixelBuffer: pb, options: [.colorSpace: NSNull()])
     }
 
     // MARK: Blur regions
@@ -30,8 +40,8 @@ public final class FrameFilters: @unchecked Sendable {
     public func redact(_ screen: CVPixelBuffer, regions: [BlurRegion]) -> CVPixelBuffer {
         guard !regions.isEmpty else { return screen }
         let w = CGFloat(CVPixelBufferGetWidth(screen)), h = CGFloat(CVPixelBufferGetHeight(screen))
-        let base = CIImage(cvPixelBuffer: screen)
-        var image = base
+        let base = image(screen)
+        var out = base
         for r in regions {
             // CoreImage's origin is the bottom left.
             let rect = CGRect(x: r.x * w, y: (1 - r.y - r.height) * h, width: r.width * w, height: r.height * h).integral
@@ -41,14 +51,14 @@ public final class FrameFilters: @unchecked Sendable {
                                                            kCIInputCenterKey: CIVector(x: rect.midX, y: rect.midY)])
                 .applyingGaussianBlur(sigma: Double(scale) * 0.6)
                 .cropped(to: rect)
-            image = hidden.composited(over: image)
+            out = hidden.composited(over: out)
         }
-        return render(image, like: screen) ?? screen
+        return render(out, like: screen) ?? screen
     }
 
     // MARK: Person segmentation
 
-    /// `camera` with everything but the person transparent (straight alpha),
+    /// `camera` with everything but the person transparent (premultiplied),
     /// or nil when segmentation fails.
     public func cutOut(_ camera: CVPixelBuffer, quality: VNGeneratePersonSegmentationRequest.QualityLevel = .balanced)
         -> CVPixelBuffer? {
@@ -60,15 +70,15 @@ public final class FrameFilters: @unchecked Sendable {
         request.outputPixelFormat = kCVPixelFormatType_OneComponent8
         let handler = VNImageRequestHandler(cvPixelBuffer: camera, options: [:])
         guard (try? handler.perform([request])) != nil, let mask = request.results?.first?.pixelBuffer else { return nil }
-        let src = CIImage(cvPixelBuffer: camera)
-        var m = CIImage(cvPixelBuffer: mask)
+        let src = image(camera)
+        var m = image(mask)
         m = m.transformed(by: CGAffineTransform(scaleX: src.extent.width / m.extent.width,
                                                 y: src.extent.height / m.extent.height))
             .applyingGaussianBlur(sigma: 1.5).cropped(to: src.extent)
-        let cut = src.applyingFilter("CIBlendWithMask", parameters: [
+        let cut = src.applyingFilter("CIBlendWithRedMask", parameters: [
             kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: src.extent),
             kCIInputMaskImageKey: m,
-        ]).unpremultiplyingAlpha()
+        ])
         guard let out = render(cut, like: camera) else { return nil }
         lock.lock(); lastCamera = (camera, out); lock.unlock()
         return out
@@ -82,8 +92,7 @@ public final class FrameFilters: @unchecked Sendable {
         var out: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out)
         guard let out else { return nil }
-        context.render(image, to: out, bounds: CGRect(x: 0, y: 0, width: w, height: h),
-                       colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        context.render(image, to: out, bounds: CGRect(x: 0, y: 0, width: w, height: h), colorSpace: nil)
         return out
     }
 

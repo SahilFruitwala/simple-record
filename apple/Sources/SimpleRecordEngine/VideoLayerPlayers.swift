@@ -6,11 +6,17 @@ import QuartzCore
 /// Plays the movie files of video layers for the live preview: each looped
 /// and muted, with its newest frame ready for the compositor.
 public final class VideoLayerPlayers: @unchecked Sendable {
-    private struct Entry {
-        let player: AVQueuePlayer
-        let looper: AVPlayerLooper
+    private final class Entry {
+        let player: AVPlayer
         let output: AVPlayerItemVideoOutput
+        let looping: NSObjectProtocol
         var last: CVPixelBuffer?
+
+        init(player: AVPlayer, output: AVPlayerItemVideoOutput, looping: NSObjectProtocol) {
+            self.player = player; self.output = output; self.looping = looping
+        }
+
+        deinit { NotificationCenter.default.removeObserver(looping) }
     }
 
     private let lock = NSLock()
@@ -20,26 +26,39 @@ public final class VideoLayerPlayers: @unchecked Sendable {
 
     /// Plays exactly `paths` (starting new ones, stopping the rest).
     public func play(_ paths: [String]) {
+        // Players are set up on the main thread, in the order asked for.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            MainActor.assumeIsolated { self.update(paths) }
+        }
+    }
+
+    @MainActor
+    private func update(_ paths: [String]) {
         lock.lock(); defer { lock.unlock() }
         for (p, e) in entries where !paths.contains(p) {
             e.player.pause()
             entries[p] = nil
         }
-        for p in paths where entries[p] == nil {
-            let url = URL(fileURLWithPath: p)
-            guard FileManager.default.fileExists(atPath: p) else { continue }
-            let item = AVPlayerItem(url: url)
-            let player = AVQueuePlayer()
-            player.isMuted = true
-            let looper = AVPlayerLooper(player: player, templateItem: item)
+        for p in paths where entries[p] == nil && FileManager.default.fileExists(atPath: p) {
+            // One item that starts over at its end: a video output can only
+            // be on one, so a looper's copies couldn't share it.
+            let item = AVPlayerItem(url: URL(fileURLWithPath: p))
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferMetalCompatibilityKey as String: true,
             ])
-            // The looper plays copies of the item: give each copy the output.
-            for copy in looper.loopingPlayerItems { copy.add(output) }
+            item.add(output)
+            let player = AVPlayer(playerItem: item)
+            player.isMuted = true
+            player.actionAtItemEnd = .none
+            let looping = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak player] _ in
+                guard let player else { return }
+                MainActor.assumeIsolated { player.seek(to: .zero) }
+            }
             player.play()
-            entries[p] = Entry(player: player, looper: looper, output: output, last: nil)
+            entries[p] = Entry(player: player, output: output, looping: looping)
         }
     }
 
@@ -48,12 +67,11 @@ public final class VideoLayerPlayers: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var out: [String: CVPixelBuffer] = [:]
         let now = CACurrentMediaTime()
-        for (p, var e) in entries {
+        for (p, e) in entries {
             let t = e.output.itemTime(forHostTime: now)
             if e.output.hasNewPixelBuffer(forItemTime: t),
                let pb = e.output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) {
                 e.last = pb
-                entries[p] = e
             }
             if let pb = e.last { out[p] = pb }
         }

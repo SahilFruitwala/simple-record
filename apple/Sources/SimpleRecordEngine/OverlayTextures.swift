@@ -43,10 +43,13 @@ public final class OverlayTextures: @unchecked Sendable {
         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }
 
+    /// Widest strip of text: longer lines are drawn smaller.
+    private static let maxTextWidth = 8192
+
     /// One line of bold text on a transparent strip, 160 px tall.
-    private static func text(_ s: String, color: RGB) -> CGImage? {
+    private static func text(_ s: String, color: RGB, scale k: Double = 1) -> CGImage? {
         let string = s.isEmpty ? " " : s
-        let font = NSFont.systemFont(ofSize: 120, weight: .bold)
+        let font = NSFont.systemFont(ofSize: 120 * k, weight: .bold)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: NSColor(srgbRed: CGFloat(color.r) / 255, green: CGFloat(color.g) / 255,
@@ -54,12 +57,13 @@ public final class OverlayTextures: @unchecked Sendable {
         ]
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attrs))
         let bounds = CTLineGetImageBounds(line, nil)
-        let h = 160, w = max(16, Int(ceil(max(bounds.maxX, CTLineGetTypographicBounds(line, nil, nil, nil)))) + 16)
+        let h = max(2, Int((160 * k).rounded())), w = max(16, Int(ceil(max(bounds.maxX, CTLineGetTypographicBounds(line, nil, nil, nil)))) + 16)
+        if w > maxTextWidth, k == 1 { return text(s, color: color, scale: Double(maxTextWidth) / Double(w)) }
         let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info) else { return nil }
         ctx.setShouldSmoothFonts(false)
-        ctx.textPosition = CGPoint(x: 8, y: (Double(h) + font.descender - font.ascender) / 2 - font.descender)
+        ctx.textPosition = CGPoint(x: 8 * k, y: (Double(h) + font.descender - font.ascender) / 2 - font.descender)
         CTLineDraw(line, ctx)
         return ctx.makeImage()
     }

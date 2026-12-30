@@ -16,14 +16,28 @@ public final class ProjectRenderState: @unchecked Sendable {
     /// it and when (host time) the change was made.
     let glide: (from: EditProject, start: CFTimeInterval)?
 
+    /// `previous` is the state before an edit, whose motion is kept where
+    /// the edit doesn't change it.
     public init(project: EditProject, log: EventLog?, cursors: CursorTextures?, compositor: Compositor,
-                glideFrom: EditProject? = nil) {
+                glideFrom: EditProject? = nil, previous: ProjectRenderState? = nil) {
         self.project = project
         glide = glideFrom.map { ($0, CACurrentMediaTime()) }
-        self.motion = ProjectMotion(project: project, log: log)
+        self.motion = ProjectMotion(project: project, log: log, previous: previous?.motion)
         self.cursors = cursors
         self.compositor = compositor
     }
+
+    private init(settling s: ProjectRenderState) {
+        project = s.project
+        motion = s.motion
+        cursors = s.cursors
+        compositor = s.compositor
+        glide = nil
+    }
+
+    /// The same edit without the editor's glide, in a box of its own: an
+    /// export draws this, whatever is edited while it runs.
+    func frozen() -> ProjectRenderBox { ProjectRenderBox(ProjectRenderState(settling: self)) }
 }
 
 /// Holds the current render state; the editor replaces it on each edit.
@@ -94,7 +108,7 @@ final class ProjectVideoCompositor: NSObject, AVVideoCompositing, @unchecked Sen
         let state = ins.box.current
         let project = state.project
         let size = request.renderContext.size
-        let fps = Double(project.recording.fps)
+        let fps = Double(max(project.recording.fps, 1))
         let s = ins.sourceTime(request.compositionTime)
         let shutter = project.look.shutterFraction / fps * ins.speed
         var blend: (EditProject, Double)?
@@ -107,19 +121,23 @@ final class ProjectVideoCompositor: NSObject, AVVideoCompositing, @unchecked Sen
         let filters = FrameFilters.shared
         let screen = request.sourceFrame(byTrackID: ins.screenTrack).map { filters.redact($0, regions: project.blurs(at: s)) }
         var camera = ins.cameraTrack.flatMap { request.sourceFrame(byTrackID: $0) }
-        if let c = camera, project.look(at: s).pip.effects.removeBackground {
+        if let c = camera, snap.layers.contains(where: { $0.placed.content == .camera && $0.placed.effects?.removeBackground == true }) {
             camera = filters.cutOut(c) ?? c
         }
         let textures = FrameTextures(metal: state.compositor.metal,
                                      screen: screen,
                                      camera: camera,
                                      cursors: state.cursors,
-                                     background: BackgroundImages.shared.texture(for: project.look.background,
+                                     background: BackgroundImages.shared.texture(for: snap.background,
                                                                                  aspect: Double(size.width / size.height)),
                                      videos: ins.videoTracks.compactMapValues { request.sourceFrame(byTrackID: $0) })
         let job = Unchecked((request, out))
-        state.compositor.render(snap, textures: textures, into: out) {
-            job.value.0.finish(withComposedVideoFrame: job.value.1)
+        state.compositor.compose(snap, textures: textures, into: out) { error in
+            if let error {
+                job.value.0.finish(with: error)
+            } else {
+                job.value.0.finish(withComposedVideoFrame: job.value.1)
+            }
         }
     }
 
@@ -161,7 +179,14 @@ public struct ProjectComposition: @unchecked Sendable {
             throw EngineError("The screen recording is missing")
         }
         let screenTrack = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!
-        var sources: [(AVAssetTrack, AVMutableCompositionTrack)] = [(screenVideo, screenTrack)]
+        /// A recorded track, the part of it that holds anything, and where it goes.
+        struct Source {
+            let track: AVAssetTrack
+            let range: CMTimeRange
+            let target: AVMutableCompositionTrack
+            let isVideo: Bool
+        }
+        var sources = [Source(track: screenVideo, range: try await screenVideo.load(.timeRange), target: screenTrack, isVideo: true)]
         var mixes: [AVMutableAudioMixInputParameters] = []
         let audio = project.audio
         let rec = project.recording
@@ -175,7 +200,7 @@ public struct ProjectComposition: @unchecked Sendable {
                let enhanced = try await open(files.enhancedMic).loadTracks(withMediaType: .audio).first {
                 src = enhanced
             }
-            sources.append((src, t))
+            sources.append(Source(track: src, range: try await src.load(.timeRange), target: t, isVideo: false))
             let volume = i == rec.micTrack ? audio.micVolume : i == rec.systemAudioTrack ? audio.systemVolume : 1
             let p = AVMutableAudioMixInputParameters(track: t)
             p.setVolume(Float(volume.clamped(0, 2)), at: .zero)
@@ -186,12 +211,12 @@ public struct ProjectComposition: @unchecked Sendable {
            let cam = try await open(files.camera).loadTracks(withMediaType: .video).first,
            let t = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
             cameraTrack = t
-            sources.append((cam, t))
+            sources.append(Source(track: cam, range: try await cam.load(.timeRange), target: t, isVideo: true))
         }
 
         // Video layers: one looping track each, laid over the finished timeline below.
         var videoLayers: [(AVAssetTrack, AVMutableCompositionTrack, String)] = []
-        for path in OverlayLayer.videoPaths(project.look.overlays) where FileManager.default.fileExists(atPath: path) {
+        for path in project.videoLayerPaths where FileManager.default.fileExists(atPath: path) {
             if let v = try await open(URL(fileURLWithPath: path)).loadTracks(withMediaType: .video).first,
                let t = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
                 videoLayers.append((v, t, path))
@@ -205,30 +230,34 @@ public struct ProjectComposition: @unchecked Sendable {
                   let v = try await open(url).loadTracks(withMediaType: .video).first,
                   let t = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
             else { continue }
-            sources.append((v, t))
+            sources.append(Source(track: v, range: try await v.load(.timeRange), target: t, isVideo: true))
             videoTracks[key] = t.trackID
         }
 
         let timescale: CMTimeScale = 600
         func time(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: timescale) }
         var at = CMTime.zero
-        var instructions: [ClipInstruction] = []
-        for clip in project.clips where clip.sourceDuration > 0.01 {
+        var parts: [(range: CMTimeRange, sourceStart: Double, speed: Double)] = []
+        for clip in project.clips {
             let range = CMTimeRange(start: time(clip.start), end: time(clip.end))
-            for (src, dst) in sources {
-                let srcRange = try await src.load(.timeRange)
-                let r = range.intersection(srcRange)
-                guard !r.isEmpty else { continue }
-                try dst.insertTimeRange(r, of: src, at: at + (r.start - range.start))
+            guard range.duration > .zero else { continue }
+            for source in sources {
+                let r = range.intersection(source.range)
+                if !r.isEmpty {
+                    try source.target.insertTimeRange(r, of: source.track, at: at + (r.start - range.start))
+                }
+                if source.isVideo { try Self.hold(source.track, source.range, over: range, in: source.target, at: at) }
             }
-            let scaled = time(clip.duration)
+            // At normal speed exactly what was inserted: a tick more or less
+            // would push the next clip's pictures off its sound.
+            var length = range.duration
             if abs(clip.speed - 1) > 1e-3 {
-                comp.scaleTimeRange(CMTimeRange(start: at, duration: range.duration), toDuration: scaled)
+                length = CMTimeMaximum(time(clip.duration), CMTime(value: 1, timescale: timescale))
+                comp.scaleTimeRange(CMTimeRange(start: at, duration: range.duration), toDuration: length)
             }
-            instructions.append(ClipInstruction(timeRange: CMTimeRange(start: at, duration: scaled),
-                                                screenTrack: screenTrack.trackID, cameraTrack: cameraTrack?.trackID,
-                                                videoTracks: videoTracks, sourceStart: clip.start, speed: clip.speed, box: box))
-            at = at + scaled
+            parts.append((range: CMTimeRange(start: at, duration: length), sourceStart: range.start.seconds,
+                          speed: range.duration.seconds / length.seconds))
+            at = at + length
         }
 
         for (src, dst, _) in videoLayers {
@@ -257,12 +286,28 @@ public struct ProjectComposition: @unchecked Sendable {
             let p = AVMutableAudioMixInputParameters(track: t)
             let v = Float(music.volume.clamped(0, 1))
             p.setVolume(v, at: .zero)
-            let fade = min(music.fadeOut, at.seconds / 2)
+            // Where the music ends: with the edit, or before it for a song
+            // that's shorter and doesn't loop.
+            let fade = min(music.fadeOut, cursor.seconds / 2)
             if fade > 0.05 {
                 p.setVolumeRamp(fromStartVolume: v, toEndVolume: 0,
-                                timeRange: CMTimeRange(start: at - time(fade), duration: time(fade)))
+                                timeRange: CMTimeRange(start: cursor - time(fade), duration: time(fade)))
             }
             mixes.append(p)
+        }
+
+        // A track nothing went into makes the export fail.
+        var used = Set<CMPersistentTrackID>()
+        for t in comp.tracks {
+            if t.segments.contains(where: { !$0.isEmpty }) { used.insert(t.trackID) } else { comp.removeTrack(t) }
+        }
+        guard used.contains(screenTrack.trackID) else { throw EngineError("The screen recording is empty") }
+        mixes.removeAll { !used.contains($0.trackID) }
+        videoTracks = videoTracks.filter { used.contains($0.value) }
+        let camera = cameraTrack.map(\.trackID).flatMap { used.contains($0) ? $0 : nil }
+        let instructions = parts.map {
+            ClipInstruction(timeRange: $0.range, screenTrack: screenTrack.trackID, cameraTrack: camera,
+                            videoTracks: videoTracks, sourceStart: $0.sourceStart, speed: $0.speed, box: box)
         }
 
         let video = AVMutableVideoComposition()
@@ -270,9 +315,29 @@ public struct ProjectComposition: @unchecked Sendable {
         video.renderSize = renderSize
         video.frameDuration = CMTime(value: 1, timescale: CMTimeScale(frameRate))
         video.instructions = instructions
+        // The recording's own colours, so nothing is converted on the way
+        // through and the export says what it holds.
+        video.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        video.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        video.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         let mix = AVMutableAudioMix()
         mix.inputParameters = mixes
         return ProjectComposition(asset: comp, video: video, audioMix: mix)
+    }
+
+    /// Keeps the last frame of a video up where `range` runs past its end:
+    /// the camera and extra feeds can stop a little before the screen, and
+    /// without a frame the picture would go black.
+    private static func hold(_ track: AVAssetTrack, _ have: CMTimeRange, over range: CMTimeRange,
+                             in target: AVMutableCompositionTrack, at: CMTime) throws {
+        let from = CMTimeMaximum(have.end, range.start)
+        let missing = range.end - from
+        guard missing > .zero, have.duration > .zero else { return }
+        // A sliver of the last frame, stretched.
+        let sliver = CMTimeMinimum(CMTime(value: 2, timescale: 600), have.duration)
+        let start = at + (from - range.start)
+        try target.insertTimeRange(CMTimeRange(start: have.end - sliver, duration: sliver), of: track, at: start)
+        target.scaleTimeRange(CMTimeRange(start: start, duration: sliver), toDuration: missing)
     }
 
     /// A player item showing the edit, with speed changes keeping the pitch.
@@ -299,10 +364,15 @@ public enum ProjectExporter {
         }
     }
 
+    /// Exports what `box` holds now to `url`, replacing a file there only
+    /// once the new one is whole.
     public static func export(files: ProjectFiles, box: ProjectRenderBox, options: Options, to url: URL,
                               progress: @escaping @Sendable (Double) -> Void) async throws {
-        let size = ProjectComposition.renderSize(box.current.project, longSide: options.longSide)
-        let comp = try await ProjectComposition.make(files: files, box: box, renderSize: size, frameRate: options.fps)
+        let box = box.current.frozen()
+        // Macs encode H.264 up to 4096 pixels wide.
+        let longSide = options.codec == .h264 ? min(options.longSide, 4096) : options.longSide
+        let size = ProjectComposition.renderSize(box.current.project, longSide: longSide)
+        let comp = try await ProjectComposition.make(files: files, box: box, renderSize: size, frameRate: max(options.fps, 1))
         let preset: String
         switch options.codec {
         case .hevc: preset = AVAssetExportPresetHEVCHighestQuality
@@ -315,7 +385,6 @@ public enum ProjectExporter {
         session.videoComposition = comp.video
         session.audioMix = comp.audioMix
         session.audioTimePitchAlgorithm = .spectral
-        try? FileManager.default.removeItem(at: url)
         let type: AVFileType = options.codec == .prores || options.container == .mov ? .mov : .mp4
 
         let watcher = Task {
@@ -324,7 +393,34 @@ public enum ProjectExporter {
             }
         }
         defer { watcher.cancel() }
-        try await session.export(to: url, as: type)
+        try await WholeFile.write(to: url) { part in
+            try await session.export(to: part, as: type)
+        }
         progress(1)
+    }
+}
+
+/// Files that appear only when they're finished.
+enum WholeFile {
+    /// Has `make` write a hidden file next to `url`, then puts it in its
+    /// place. When that fails or is cancelled nothing is left behind, and a
+    /// file already at `url` stays as it was.
+    static func write(to url: URL, _ make: (URL) async throws -> Void) async throws {
+        let files = FileManager.default
+        let name = ".\(url.deletingPathExtension().lastPathComponent).unfinished.\(url.pathExtension)"
+        let part = url.deletingLastPathComponent().appendingPathComponent(name)
+        try? files.removeItem(at: part) // left by a crash
+        do {
+            try await make(part)
+            try Task.checkCancellation()
+            if files.fileExists(atPath: url.path) {
+                _ = try files.replaceItemAt(url, withItemAt: part)
+            } else {
+                try files.moveItem(at: part, to: url)
+            }
+        } catch {
+            try? files.removeItem(at: part)
+            throw error
+        }
     }
 }

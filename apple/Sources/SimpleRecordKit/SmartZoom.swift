@@ -68,7 +68,9 @@ public struct EventLog: Codable, Sendable {
         self.frames = frames; self.cursors = cursors
     }
 
-    public var duration: Double { Double(frames.count) / Double(max(fps, 1)) }
+    /// Samples carry their own time: a busy Mac skips some, so counting them
+    /// would run ahead of the video.
+    public var duration: Double { frames.last.map { $0.t + 1 / Double(max(fps, 1)) } ?? 0 }
 }
 
 /// Where a zoom looks from `t` on (seconds into the recording, or 0 for its
@@ -104,18 +106,25 @@ public struct ZoomSegment: Codable, Hashable, Identifiable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         start = try c.decode(Double.self, forKey: .start)
         end = try c.decode(Double.self, forKey: .end)
-        level = try c.decode(Double.self, forKey: .level)
-        focus = try c.decode([Focus].self, forKey: .focus)
-        followsCursor = try c.decodeIfPresent(Bool.self, forKey: .followsCursor) ?? false
+        level = c.decode(.level, or: SmartZoom.defaultLevel)
+        focus = c.decodeEach(.focus)
+        followsCursor = c.decode(.followsCursor, or: false)
     }
 
     public var duration: Double { end - start }
 
+    /// The point of the picture this zoom looks at, given where the pointer is.
+    func lookingAt(_ t: Double, cursor: Point?) -> Point {
+        if followsCursor, let c = cursor { return c }
+        return (focus.last { $0.t <= t } ?? focus.first).map { Point($0.x, $0.y) } ?? .center
+    }
+
     /// The view this zoom aims for at `t`, given where the pointer is.
-    public func view(at t: Double, cursor: Point? = nil) -> ZoomView {
-        if followsCursor, let c = cursor { return .at(level: level, x: c.x, y: c.y) }
-        let f = focus.last { $0.t <= t } ?? focus.first ?? Focus(t: 0, x: 0.5, y: 0.5)
-        return .at(level: level, x: f.x, y: f.y)
+    /// `crop` is the part of the picture a layout shows before zooming in.
+    public func view(at t: Double, cursor: Point? = nil, crop: Rect? = nil) -> ZoomView {
+        var p = lookingAt(t, cursor: cursor)
+        if let crop { p = Point((p.x - crop.x) / max(crop.w, 1e-6), (p.y - crop.y) / max(crop.h, 1e-6)) }
+        return .at(level: level, x: p.x, y: p.y)
     }
 
     public func contains(_ t: Double) -> Bool { t >= start && t < end }
@@ -139,17 +148,23 @@ public enum SmartZoom {
     static let margin = 0.1
 
     /// Left-button presses on the picture: (seconds, x, y).
-    public static func clicks(_ frames: [CursorSample], fps: Int) -> [(Double, Double, Double)] {
+    ///
+    /// Logs with counted presses (`click`) use them, so a tap shorter than a
+    /// frame counts too; without any, the button going down is a press.
+    public static func clicks(_ frames: [CursorSample]) -> [(Double, Double, Double)] {
+        let counted = frames.contains { $0.click }
         var out: [(Double, Double, Double)] = []
-        for (i, s) in frames.enumerated() where s.click && s.inside {
-            out.append((Double(i) / Double(fps), s.x, s.y))
+        var was = false
+        for s in frames {
+            if counted ? s.click : s.down && !was, s.inside { out.append((s.t, s.x, s.y)) }
+            was = s.down
         }
         return out
     }
 
     /// Seconds of the frames where a key was pressed.
-    public static func typing(_ frames: [CursorSample], fps: Int) -> [Double] {
-        frames.enumerated().filter { $0.element.key }.map { Double($0.offset) / Double(fps) }
+    public static func typing(_ frames: [CursorSample]) -> [Double] {
+        frames.filter(\.key).map(\.t)
     }
 
     /// The zooms for `clicks` in a recording `duration` seconds long. Typing
@@ -213,7 +228,7 @@ public enum SmartZoom {
     }
 
     public static func segments(for log: EventLog, level: Double = defaultLevel) -> [ZoomSegment] {
-        segments(clicks: clicks(log.frames, fps: log.fps), keys: typing(log.frames, fps: log.fps),
+        segments(clicks: clicks(log.frames), keys: typing(log.frames),
                  level: level.clamped(levels.lowerBound, levels.upperBound), duration: log.duration)
     }
 
@@ -223,12 +238,26 @@ public enum SmartZoom {
     }
 
     /// The zoom camera over a recording `duration` seconds long, eased by
-    /// the zoom spring and sampled `rate` times a second.
+    /// the zoom spring and sampled `rate` times a second. `crop` gives the
+    /// part of the picture the layout shows at a time, where it crops it.
     public static func track(_ segs: [ZoomSegment], duration: Double, cursor: SampledTrack<Point>? = nil,
-                             rate: Double = SampledTrack<ZoomView>.defaultRate) -> SampledTrack<ZoomView> {
+                             rate: Double = SampledTrack<ZoomView>.defaultRate,
+                             crop: ((Double) -> Rect?)? = nil) -> SampledTrack<ZoomView> {
         var spring = SpringZoom()
+        // The zoom in force changes only at a start or an end: look for it
+        // there, not at each of an hour's 864,000 samples.
+        var active: ZoomSegment?
+        var next = -Double.infinity
         return SampledTrack(duration: duration, rate: rate) { t, dt in
-            spring.target = target(segs, at: t, cursor: cursor?.value(at: t))
+            if t >= next {
+                active = segs.first { $0.contains(t) }
+                next = .infinity
+                for s in segs {
+                    if s.start > t { next = min(next, s.start) }
+                    if s.end > t { next = min(next, s.end) }
+                }
+            }
+            spring.target = active.map { $0.view(at: t, cursor: cursor?.value(at: t), crop: crop?(t)) } ?? .identity
             spring.step(dt)
             return clampedView(spring.value)
         }

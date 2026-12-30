@@ -9,7 +9,10 @@ import UniformTypeIdentifiers
 public enum GIFExporter {
     public static func export(files: ProjectFiles, box: ProjectRenderBox, to url: URL, fps: Int = 15,
                               longSide: Int = 960, progress: @escaping @Sendable (Double) -> Void) async throws {
+        // What's edited while this runs doesn't leak in.
+        let box = box.current.frozen()
         let project = box.current.project
+        let fps = fps.clamped(GIFTiming.rates.lowerBound, GIFTiming.rates.upperBound)
         let size = ProjectComposition.renderSize(project, longSide: longSide)
         let comp = try await ProjectComposition.make(files: files, box: box, renderSize: size, frameRate: fps)
         let generator = AVAssetImageGenerator(asset: comp.asset)
@@ -17,28 +20,34 @@ public enum GIFExporter {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         generator.maximumSize = size
+        let count = max(1, Int((project.duration * Double(fps) - 1e-3).rounded(.up)))
+        let times = (0..<count).map { CMTime(value: CMTimeValue($0), timescale: CMTimeScale(fps)) }
 
-        let duration = project.duration
-        let count = max(1, Int(duration * Double(fps)))
-        try? FileManager.default.removeItem(at: url)
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, count, nil) else {
-            throw EngineError("Can't write \(url.lastPathComponent)")
-        }
-        CGImageDestinationSetProperties(dest, [
-            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0],
-        ] as CFDictionary)
-        let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1.0 / Double(fps)]] as CFDictionary
-
-        let times = (0..<count).map { CMTime(seconds: Double($0) / Double(fps), preferredTimescale: 600) }
-        var done = 0
-        for await result in generator.images(for: times) {
-            try Task.checkCancellation()
-            if let image = try? result.image {
-                CGImageDestinationAddImage(dest, image, frameProps)
+        try await WholeFile.write(to: url) { part in
+            guard let dest = CGImageDestinationCreateWithURL(part as CFURL, UTType.gif.identifier as CFString, count, nil) else {
+                throw EngineError("Can't write \(url.lastPathComponent)")
             }
-            done += 1
-            progress(Double(done) / Double(count))
+            CGImageDestinationSetProperties(dest, [
+                kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0],
+            ] as CFDictionary)
+            var done = 0
+            // A frame that can't be drawn repeats the one before: leaving it
+            // out would shorten the GIF.
+            var last: CGImage?
+            for await result in generator.images(for: times) {
+                try Task.checkCancellation()
+                last = (try? result.image) ?? last
+                guard let image = last else { throw EngineError("Couldn't draw the first frame") }
+                let delay = Double(GIFTiming.delay(done, fps: fps)) / 100
+                CGImageDestinationAddImage(dest, image, [kCGImagePropertyGIFDictionary: [
+                    kCGImagePropertyGIFDelayTime: delay,
+                    kCGImagePropertyGIFUnclampedDelayTime: delay,
+                ]] as CFDictionary)
+                done += 1
+                progress(Double(done) / Double(count))
+            }
+            try Task.checkCancellation()
+            guard CGImageDestinationFinalize(dest) else { throw EngineError("Couldn't finish \(url.lastPathComponent)") }
         }
-        guard CGImageDestinationFinalize(dest) else { throw EngineError("Couldn't finish \(url.lastPathComponent)") }
     }
 }

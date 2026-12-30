@@ -88,25 +88,30 @@ public enum CursorOverlay {
         }
     }
 
-    /// The screen layer of `snap` as drawn at shutter open and close.
-    public static func screenViews(_ snap: RenderSnapshot, sourceAspect: Double) -> (ScreenView, ScreenView, Int)? {
-        guard let i = snap.layers.firstIndex(where: { $0.placed.content == .screen }) else { return nil }
-        let l = snap.layers[i]
+    /// A screen layer of `snap` as drawn at shutter open and close.
+    static func screenViews(_ snap: RenderSnapshot, layer l: LayerState, sourceAspect: Double) -> (ScreenView, ScreenView) {
         let ro = l.placed.drawnRect(l.rectOpen, sourceAspect: sourceAspect)
         let rc = l.placed.drawnRect(l.rectClose, sourceAspect: sourceAspect)
         let (vo, vc) = snap.visibleSource(l, open: ro, close: rc, sourceAspect: sourceAspect)
-        return (ScreenView(rect: ro, visible: vo), ScreenView(rect: rc, visible: vc), i)
+        return (ScreenView(rect: ro, visible: vo), ScreenView(rect: rc, visible: vc))
     }
 
-    /// Adds the pointer over the screen layer of `snap` (under the camera).
+    /// Adds the pointer over each screen layer of `snap` (under the camera),
+    /// fading with it: a dissolve between layouts shows the screen twice.
     public static func add(to snap: inout RenderSnapshot, sourceAspect: Double, open: Pose, close: Pose,
                            images: [CursorImage], pointsWide: Double, style: CursorStyle,
                            ripples: [(age: Double, at: Point)]) {
-        guard let views = screenViews(snap, sourceAspect: sourceAspect) else { return }
-        let i = views.2
-        let overlay = layers(screenOpen: views.0, screenClose: views.1, open: open, close: close, images: images,
-                             pointsWide: pointsWide, style: style, ripples: ripples)
-        snap.layers.insert(contentsOf: overlay, at: i + 1)
+        for i in snap.layers.indices.reversed() where snap.layers[i].placed.content == .screen {
+            let screen = snap.layers[i]
+            let views = screenViews(snap, layer: screen, sourceAspect: sourceAspect)
+            var overlay = layers(screenOpen: views.0, screenClose: views.1, open: open, close: close, images: images,
+                                 pointsWide: pointsWide, style: style, ripples: ripples)
+            for k in overlay.indices {
+                overlay[k].opacityOpen *= screen.opacityOpen
+                overlay[k].opacityClose *= screen.opacityClose
+            }
+            snap.layers.insert(contentsOf: overlay, at: i + 1)
+        }
     }
 
     /// The pointer between shutter open and close, and ripples for clicks.
@@ -119,7 +124,7 @@ public enum CursorOverlay {
         let sc = screenClose.scale(pointsWide: pointsWide)
 
         if style.clickRipple {
-            for r in ripples {
+            for r in ripples where screenClose.shows(r.at) {
                 let k = r.age / CursorTrack.rippleSecs
                 let ease = 1 - pow(1 - k, 3)
                 let radius = (8 + 22 * ease) * style.size * sc
@@ -159,22 +164,82 @@ public struct ProjectMotion: Sendable {
     /// Where a cropped screen looks: the pointer, followed slowly so the
     /// picture pans calmly.
     public let focus: SampledTrack<Point>
+    private let inputs: Inputs
 
     public static let focusSpring = SpringParams(response: 0.9, dampingFraction: 1)
 
-    public init(project: EditProject, log: EventLog?) {
-        let cursor = log.map { CursorTrack(log: $0, style: project.look.cursor) }
-        self.cursor = cursor
-        zoom = SmartZoom.track(project.zooms, duration: project.recording.duration, cursor: cursor?.position)
-        if let position = cursor?.position {
-            var spring = SpringPoint(position.value(at: 0), params: Self.focusSpring)
-            focus = SampledTrack(duration: project.recording.duration, rate: 60) { t, dt in
-                spring.step(toward: position.value(at: t), dt)
-                return spring.value
-            }
+    /// What the motion is made from: an edit that changes none of it keeps
+    /// the tracks it has.
+    private struct Inputs: Equatable, Sendable {
+        /// Only what moves the pointer; its size is a matter of drawing.
+        var smoothing: Double
+        var hideWhenIdle: Bool
+        var zooms: [ZoomSegment]
+        var duration: Double
+        var boxes: [ScreenBox]
+    }
+
+    /// From `time` on, the shape of the box a layout crops the screen to, or
+    /// nil where it shows all of it.
+    private struct ScreenBox: Equatable, Sendable {
+        var time: Double
+        var aspect: Double?
+    }
+
+    /// `previous` is this recording's motion before the edit, reused where
+    /// it's still right: an hour of motion takes a while to compute.
+    public init(project: EditProject, log: EventLog?, previous: ProjectMotion? = nil) {
+        let style = project.look.cursor
+        let inputs = Inputs(smoothing: style.smoothing, hideWhenIdle: style.hideWhenIdle, zooms: project.zooms,
+                            duration: project.recording.duration, boxes: Self.screenBoxes(project))
+        self.inputs = inputs
+        let sameCursor = previous.map {
+            $0.inputs.smoothing == inputs.smoothing && $0.inputs.hideWhenIdle == inputs.hideWhenIdle
+                && $0.inputs.duration == inputs.duration && ($0.cursor == nil) == (log == nil)
+        } ?? false
+        if let previous, sameCursor {
+            cursor = previous.cursor
+            focus = previous.focus
         } else {
-            focus = .constant(.center)
+            let cursor = log.map { CursorTrack(log: $0, style: style) }
+            self.cursor = cursor
+            if let position = cursor?.position {
+                var spring = SpringPoint(position.value(at: 0), params: Self.focusSpring)
+                focus = SampledTrack(duration: project.recording.duration, rate: 60) { t, dt in
+                    spring.step(toward: position.value(at: t), dt)
+                    return spring.value
+                }
+            } else {
+                focus = .constant(.center)
+            }
         }
+        if let previous, sameCursor, previous.inputs == inputs {
+            zoom = previous.zoom
+            return
+        }
+        // Zooms are placed on the whole screen, but a layout that crops it
+        // zooms inside the crop: aim at the same spot there.
+        let (boxes, follow, sourceAspect) = (inputs.boxes, self.focus, project.recording.screenAspect)
+        func shown(_ t: Double) -> Rect? {
+            guard let aspect = (boxes.last { $0.time <= t } ?? boxes[0]).aspect else { return nil }
+            return coverCrop(sourceAspect: sourceAspect, boxAspect: aspect, center: follow.value(at: t))
+        }
+        let cropped = boxes.contains { $0.aspect != nil }
+        zoom = SmartZoom.track(project.zooms, duration: project.recording.duration, cursor: self.cursor?.position,
+                               crop: cropped ? shown : nil)
+    }
+
+    private static func screenBoxes(_ project: EditProject) -> [ScreenBox] {
+        let rec = project.recording
+        let (w, h) = outputSize(canvas: project.look.canvas, sourceW: Double(rec.screenWidth),
+                                sourceH: Double(rec.screenHeight), longSide: 1920)
+        func box(_ look: Look, from time: Double) -> ScreenBox {
+            let screen = look.frame(w: Double(w), h: Double(h), screenAspect: rec.screenAspect,
+                                    camAspect: rec.cameraAspect, hasCamera: rec.hasCamera).screenLayer
+            guard let screen, screen.covers else { return ScreenBox(time: time, aspect: nil) }
+            return ScreenBox(time: time, aspect: screen.rect.aspect)
+        }
+        return [box(project.look, from: 0)] + project.sceneChanges.map { box(project.look(at: $0.time), from: $0.time) }
     }
 }
 

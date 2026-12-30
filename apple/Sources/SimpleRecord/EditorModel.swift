@@ -29,7 +29,14 @@ final class EditorModel {
     var exported: URL?
     var error: String?
 
-    private var timeObserver: Any?
+    @ObservationIgnored private var timeObserver: Any?
+    /// The last undoable step, so a drag's or slider's many changes make one.
+    @ObservationIgnored private var lastEdit: (name: String, at: CFTimeInterval)?
+    /// Where to carry on, and how fast, once the player shows a rebuilt edit.
+    @ObservationIgnored private var resume: (time: Double, rate: Float)?
+    @ObservationIgnored private var exportTask: Task<Void, Never>?
+    /// Counts exports: late progress of a finished one is ignored.
+    @ObservationIgnored private var exportRun = 0
     @ObservationIgnored private var glideTask: Task<Void, Never>?
     private var rebuildTask: Task<Void, Never>?
     /// What the composition is built from: clips and sound (looks and zooms
@@ -54,14 +61,31 @@ final class EditorModel {
         self.compositor = compositor
         box = ProjectRenderBox(ProjectRenderState(project: project, log: log, cursors: cursors, compositor: compositor))
         player.actionAtItemEnd = .pause
+        opened()
+        rebuild()
+    }
+
+    /// Follows the player; the window calls it when it appears.
+    func opened() {
+        guard timeObserver == nil else { return }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60), queue: .main) { [weak self] t in
+            guard let self else { return }
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.time = t.seconds
+                // While the edit is rebuilt the player starts from nothing.
+                guard self.resume == nil else { return }
+                if t.seconds.isFinite { self.time = t.seconds }
                 self.playing = self.player.rate != 0
             }
         }
-        rebuild()
+    }
+
+    /// Stops playback with the window: the player would be heard on.
+    func closed() {
+        player.pause()
+        resume?.rate = 0
+        playing = false
+        if let o = timeObserver { player.removeTimeObserver(o) }
+        timeObserver = nil
     }
 
     var duration: Double { project.duration }
@@ -72,28 +96,47 @@ final class EditorModel {
 
     // MARK: Edits
 
-    /// Applies `change` as one undoable step named `name`.
-    func edit(_ name: String, _ change: (inout EditProject) -> Void) {
+    /// Applies `change` as one undoable step named `name`. `continuous`
+    /// changes (a drag, a slider) following each other closely are one step.
+    func edit(_ name: String, continuous: Bool = false, _ change: (inout EditProject) -> Void) {
         var p = project
         change(&p)
         guard p != project else { return }
-        set(p, name: name)
+        let now = CACurrentMediaTime()
+        let joins = continuous && lastEdit.map { $0.name == name && now - $0.at < 0.7 } ?? false
+        set(p, name: name, undoable: !joins)
+        lastEdit = continuous ? (name: name, at: now) : nil
     }
 
-    private func set(_ p: EditProject, name: String) {
+    private func set(_ p: EditProject, name: String, undoable: Bool = true) {
         let old = project
-        undoManager?.registerUndo(withTarget: self) { m in
-            MainActor.assumeIsolated { m.set(old, name: name) }
+        if undoable {
+            undoManager?.registerUndo(withTarget: self) { m in
+                MainActor.assumeIsolated { m.set(old, name: name) }
+            }
+            undoManager?.setActionName(name)
         }
-        undoManager?.setActionName(name)
+        lastEdit = nil
         project = p
-        try? files.save(p)
+        do {
+            try files.save(p)
+        } catch {
+            self.error = "Couldn't save the edit: \(error.localizedDescription)"
+        }
         refresh(from: old)
     }
 
     /// A binding to part of the project whose changes are undoable edits.
     func binding<V>(_ path: WritableKeyPath<EditProject, V>, _ name: String) -> Binding<V> {
-        Binding(get: { self.project[keyPath: path] }, set: { v in self.edit(name) { $0[keyPath: path] = v } })
+        Binding(get: { self.project[keyPath: path] }, set: { v in self.edit(name, continuous: true) { $0[keyPath: path] = v } })
+    }
+
+    /// The look at the playhead: with scene switches, the scene showing there.
+    var look: Binding<Look> {
+        Binding(get: { self.project.look(at: self.sourceTime) }, set: { v in
+            let s = self.sourceTime
+            self.edit("Change Look", continuous: true) { $0.setLook(v, at: s) }
+        })
     }
 
     // MARK: Playback
@@ -102,13 +145,14 @@ final class EditorModel {
     /// state and redraw. Cuts and speed change the timeline: rebuild it.
     private func refresh(from old: EditProject? = nil) {
         // A layout change glides in the preview, as it does while recording.
+        let s = sourceTime
         let glide = old.flatMap { o -> EditProject? in
-            o.look.canvas == project.look.canvas && (o.look.scene != project.look.scene || o.look.pip != project.look.pip
-                || o.look.arrangement != project.look.arrangement
-                || o.look.background != project.look.background) ? o : nil
+            let a = o.look(at: s), b = project.look(at: s)
+            return a.canvas == b.canvas && (a.scene != b.scene || a.pip != b.pip || a.arrangement != b.arrangement
+                || a.background != b.background) ? o : nil
         }
         box.current = ProjectRenderState(project: project, log: log, cursors: cursors, compositor: compositor,
-                                         glideFrom: glide)
+                                         glideFrom: glide, previous: box.current)
         if glide != nil { animateRedraws() }
         if structure != compositionStructure || player.currentItem == nil
             || player.currentItem?.videoComposition?.renderSize != renderSize {
@@ -134,29 +178,44 @@ final class EditorModel {
     }
 
     private var renderSize: CGSize { ProjectComposition.renderSize(project, longSide: 1920) }
-    private var structure: Structure { Structure(clips: project.clips, audio: project.audio, videos: OverlayLayer.videoPaths(project.look.overlays)) }
+    private var structure: Structure { Structure(clips: project.clips, audio: project.audio, videos: project.videoLayerPaths) }
 
     private func rebuild() {
         rebuildTask?.cancel()
         let files = files, box = box, size = renderSize
         compositionStructure = structure
-        let keep = player.currentTime()
-        let rate = player.rate
+        // A rebuild that replaces an unfinished one carries on from the same place.
+        if resume == nil { resume = (time: time, rate: player.rate) }
         rebuildTask = Task {
             do {
                 // 120 frames a second: as smooth as a ProMotion display.
                 let comp = try await ProjectComposition.make(files: files, box: box, renderSize: size, frameRate: 120)
                 guard !Task.isCancelled else { return }
                 player.replaceCurrentItem(with: comp.playerItem())
-                await player.seek(to: keep, toleranceBefore: .zero, toleranceAfter: .zero)
-                player.rate = rate
+                // Deleting or speeding up a clip can leave the playhead past the end.
+                time = min(resume?.time ?? time, duration)
+                await player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                guard !Task.isCancelled else { return }
+                player.rate = resume?.rate ?? 0
+                playing = player.rate != 0
+                resume = nil
             } catch {
+                guard !Task.isCancelled else { return }
+                resume = nil
+                compositionStructure = nil // the next edit tries again
                 self.error = error.localizedDescription
             }
         }
     }
 
     func togglePlay() {
+        if let r = resume {
+            // Being rebuilt: it starts, or stays still, when that's done.
+            resume?.rate = r.rate == 0 ? 1 : 0
+            if r.rate != 0 { player.pause() }
+            playing = r.rate == 0
+            return
+        }
         if player.rate != 0 { player.pause(); return }
         if time >= duration - 0.05 { seek(0) }
         player.play()
@@ -164,12 +223,14 @@ final class EditorModel {
 
     func seek(_ t: Double) {
         time = t.clamped(0, duration)
+        resume?.time = time
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     /// Moves the playhead `frames` frames (of the recording's rate).
     func step(_ frames: Int) {
         player.pause()
+        resume?.rate = 0
         seek(time + Double(frames) / Double(max(project.recording.fps, 1)))
     }
 
@@ -184,9 +245,11 @@ final class EditorModel {
     // MARK: Zooms
 
     func addZoom() {
-        let s = sourceTime
-        let c = log.map { CursorTrack(log: $0, style: project.look.cursor).position.value(at: s) } ?? .center
-        let seg = ZoomSegment(start: s, end: min(s + 3, project.recording.duration), level: project.look.zoomLevel,
+        let length = project.recording.duration
+        // At the very end there'd be nothing left to zoom.
+        let s = max(0, min(sourceTime, length - 1))
+        let c = box.current.motion.cursor?.position.value(at: s) ?? .center
+        let seg = ZoomSegment(start: s, end: min(s + 3, length), level: project.look.zoomLevel,
                               focus: [Focus(t: 0, x: c.x, y: c.y)])
         edit("Add Zoom") { $0.zooms.append(seg); $0.zooms.sort { $0.start < $1.start } }
         selectedZoom = seg.id
@@ -198,7 +261,7 @@ final class EditorModel {
     }
 
     func updateZoom(_ id: ZoomSegment.ID, name: String = "Change Zoom", _ change: (inout ZoomSegment) -> Void) {
-        edit(name) { p in
+        edit(name, continuous: true) { p in
             guard let i = p.zooms.firstIndex(where: { $0.id == id }) else { return }
             change(&p.zooms[i])
         }
@@ -227,12 +290,13 @@ final class EditorModel {
             return
         }
         guard let track = project.recording.micTrack else { error = "This recording has no microphone"; return }
+        guard enhancing == nil else { return }
         enhancing = 0
         let files = files
         Task {
             do {
                 try await MicEnhancer.enhance(files: files, micTrack: track) { p in
-                    Task { @MainActor in self.enhancing = p }
+                    Task { @MainActor in if self.enhancing != nil { self.enhancing = p } }
                 }
                 edit("Enhance Microphone") { $0.audio.enhanceMic = true }
             } catch {
@@ -270,7 +334,7 @@ final class EditorModel {
     func blurBinding(_ id: BlurRegion.ID) -> Binding<BlurRegion>? {
         guard project.blurRegions.contains(where: { $0.id == id }) else { return nil }
         return Binding(get: { self.project.blurRegions.first { $0.id == id } ?? BlurRegion(start: 0, end: 1) },
-                       set: { v in self.edit("Change Blur") { p in
+                       set: { v in self.edit("Change Blur", continuous: true) { p in
                            if let i = p.blurRegions.firstIndex(where: { $0.id == id }) { p.blurRegions[i] = v.normalized }
                        } })
     }
@@ -288,15 +352,19 @@ final class EditorModel {
     /// Recognises speech in the microphone, on this Mac, and makes captions.
     func makeCaptions() {
         guard let track = project.recording.micTrack else { error = "This recording has no microphone"; return }
+        guard transcribing == nil else { return }
         transcribing = 0
         let files = files
         Task {
             do {
                 let lines = try await Transcriber.captions(files: files, micTrack: track) { p in
-                    Task { @MainActor in self.transcribing = p }
+                    Task { @MainActor in if self.transcribing != nil { self.transcribing = p } }
                 }
-                if lines.isEmpty { self.error = "No speech found in the microphone" }
-                edit("Make Captions") { $0.captions = lines; $0.captionStyle.show = true }
+                if lines.isEmpty {
+                    self.error = "No speech found in the microphone"
+                } else {
+                    edit("Make Captions") { $0.captions = lines; $0.captionStyle.show = true }
+                }
             } catch {
                 self.error = "Couldn't make captions: \(error.localizedDescription)"
             }
@@ -307,21 +375,8 @@ final class EditorModel {
     /// Captions as an .srt file next to the exports.
     func exportSRT() {
         let url = files.exportURL(ext: "srt")
-        func stamp(_ s: Double) -> String {
-            let ms = Int((s * 1000).rounded())
-            return String(format: "%02d:%02d:%02d,%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
-        }
-        var out = ""
-        var n = 0
-        for c in project.captions {
-            // Only lines whose time survived the cuts, in output time.
-            guard let a = project.outputTime(at: c.start) else { continue }
-            let b = project.outputTime(at: c.end) ?? a + (c.end - c.start)
-            n += 1
-            out += "\(n)\n\(stamp(a)) --> \(stamp(max(b, a + 0.3)))\n\(c.text)\n\n"
-        }
         do {
-            try out.write(to: url, atomically: true, encoding: .utf8)
+            try project.subRip().write(to: url, atomically: true, encoding: .utf8)
             exported = url
         } catch {
             self.error = error.localizedDescription
@@ -346,20 +401,35 @@ final class EditorModel {
         }
     }
 
+    func cancelExport() { exportTask?.cancel() }
+
     /// Runs an export, showing its progress and then the file.
     private func run(to url: URL, _ job: @escaping (@escaping @Sendable (Double) -> Void) async throws -> Void) {
+        guard exportTask == nil else { return }
+        // Playing would compete for the encoder and the graphics processor.
+        player.pause()
+        resume?.rate = 0
         exportProgress = 0
         exported = nil
+        exportRun += 1
+        let run = exportRun
         Log.export.info("Exporting \(url.lastPathComponent, privacy: .public)")
-        Task {
+        exportTask = Task {
             do {
-                try await job { p in Task { @MainActor in self.exportProgress = p } }
+                try await job { p in
+                    Task { @MainActor in
+                        if self.exportRun == run, self.exportTask != nil { self.exportProgress = p }
+                    }
+                }
                 exported = url
-            } catch is CancellationError {
             } catch {
-                Log.export.error("Export failed: \(error.localizedDescription, privacy: .public)")
-                self.error = error.localizedDescription
+                // A cancelled export can end with an error of its own.
+                if !Task.isCancelled, !(error is CancellationError) {
+                    Log.export.error("Export failed: \(error.localizedDescription, privacy: .public)")
+                    self.error = "Export failed: \(error.localizedDescription)"
+                }
             }
+            exportTask = nil
             exportProgress = nil
         }
     }

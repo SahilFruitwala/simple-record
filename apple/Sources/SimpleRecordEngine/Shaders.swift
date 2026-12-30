@@ -38,7 +38,7 @@ struct LayerUniforms {
     int pass;             // 0 layer, 1 shadow
     int footprint;        // supersampling per axis when downscaling (1-4)
     float4 keyColor;      // rgb, a = 1 when the chroma key is on
-    float4 keyParams;     // similarity, smoothness, spill
+    float4 keyParams;     // similarity, smoothness, spill, 1 when the source has its own (premultiplied) alpha
     float4 colorAdjust;   // brightness, contrast, saturation, a = 1 when on
 };
 
@@ -114,12 +114,10 @@ float4 apply_effects(float4 c, constant LayerUniforms &u) {
         float2 cc = float2(dot(c.rgb, float3(-0.1146, -0.3854, 0.5)), dot(c.rgb, float3(0.5, -0.4542, -0.0458)));
         float3 k = u.keyColor.rgb;
         float2 kc = float2(dot(k, float3(-0.1146, -0.3854, 0.5)), dot(k, float3(0.5, -0.4542, -0.0458)));
-        float d = distance(cc, kc) * 2.0;
-        float sim = u.keyParams.x, smooth_ = max(u.keyParams.y, 1e-4), spill = u.keyParams.z;
-        c.a *= smoothstep(sim, sim + smooth_, d);
+        float past = distance(cc, kc) - u.keyParams.x;
+        c.a *= pow(saturate(past / max(u.keyParams.y, 1e-4)), 1.5);
         // Take the key's tint out of what's kept near the edge.
-        float s = 1.0 - smoothstep(sim, sim + max(spill, 1e-4), d);
-        c.rgb = mix(c.rgb, float3(luma), s * (spill > 0.0 ? 1.0 : 0.0));
+        c.rgb = mix(float3(luma), c.rgb, pow(saturate(past / max(u.keyParams.z, 1e-4)), 1.5));
     }
     if (u.colorAdjust.a > 0.5) {
         float3 rgb = (c.rgb - 0.5) * u.colorAdjust.y + 0.5 + u.colorAdjust.x;
@@ -184,7 +182,7 @@ fragment float4 layer_fragment(VOut in [[stage_in]],
             // Premultiplied picture (the pointer).
             float2 local = (in.pixel - r.xy) / r.zw;
             float4 uv = mix(u.uvOpen, u.uvClose, t);
-            acc += tex.sample(s, uv.xy + local * uv.zw) * w;
+            acc += sample_area(tex, s, uv.xy + local * uv.zw, uv.zw / r.zw, taps > 2 ? 1 : u.footprint) * w;
             continue;
         }
         float4 c;  // straight alpha
@@ -202,13 +200,17 @@ fragment float4 layer_fragment(VOut in [[stage_in]],
             c = sample_area(tex, s, st, duv, taps > 2 ? 1 : u.footprint);
             // keyParams.w: the camera was cut out and carries its own alpha.
             if (u.keyParams.w < 0.5) c.a = 1.0;
+            else c.rgb = c.a > 0.0 ? saturate(c.rgb / c.a) : float3(0.0);
             c = apply_effects(c, u);
         }
+        c.rgb *= c.a;
         if (u.border > 0.0) {
+            // Mixed premultiplied: a see-through inside (a click's ring, a
+            // keyed camera) would darken the border's edge otherwise.
             float b = clamp(0.5 - (d + u.border), 0.0, 1.0);
             c = mix(u.borderColor, c, b);
         }
-        acc += float4(c.rgb * c.a, c.a) * w;
+        acc += c * w;
     }
     return acc / float(taps);
 }

@@ -23,7 +23,7 @@ public enum Transcriber {
         guard recognizer.supportsOnDeviceRecognition else {
             throw EngineError("On-device speech recognition isn't available for \(recognizer.locale.identifier)")
         }
-        let audio = try await micAudio(files: files, micTrack: micTrack)
+        let (audio, offset) = try await micAudio(files: files, micTrack: micTrack)
         defer { if audio != files.enhancedMic { try? FileManager.default.removeItem(at: audio) } }
         let duration = try await AVURLAsset(url: audio).load(.duration).seconds
 
@@ -33,30 +33,22 @@ public enum Transcriber {
         request.addsPunctuation = true
         request.taskHint = .dictation
 
-        let words: [TimedWord] = try await withTaskCancellationHandler {
+        let listener = Listener(duration: duration, progress: progress)
+        let words = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<[TimedWord], Error>) in
-                let done = Once()
-                var collected: [TimedWord] = []
-                _ = recognizer.recognitionTask(with: request) { result, error in
-                    if let result {
-                        let segs = result.bestTranscription.segments
-                        collected = segs.map { TimedWord($0.substring, start: $0.timestamp, end: $0.timestamp + $0.duration) }
-                        if let last = segs.last, duration > 0 { progress(min(0.99, last.timestamp / duration)) }
-                        if result.isFinal { done.run { c.resume(returning: collected) } }
-                    } else if let error {
-                        // Silence or no speech ends with an error but nothing to show.
-                        done.run { collected.isEmpty ? c.resume(throwing: error) : c.resume(returning: collected) }
-                    }
-                }
+                listener.start(recognizer, request, c)
             }
-        } onCancel: {}
+        } onCancel: {
+            listener.cancel()
+        }
         progress(1)
-        return Caption.lines(from: words)
+        return Caption.lines(from: words.map { TimedWord($0.text, start: $0.start + offset, end: $0.end + offset) })
     }
 
-    /// The microphone on its own, as a file speech recognition can read.
-    private static func micAudio(files: ProjectFiles, micTrack: Int) async throws -> URL {
-        if FileManager.default.fileExists(atPath: files.enhancedMic.path) { return files.enhancedMic }
+    /// The microphone on its own, as a file speech recognition can read, and
+    /// how far into the recording it starts.
+    private static func micAudio(files: ProjectFiles, micTrack: Int) async throws -> (URL, Double) {
+        if FileManager.default.fileExists(atPath: files.enhancedMic.path) { return (files.enhancedMic, 0) }
         let asset = AVURLAsset(url: files.screen)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard micTrack < tracks.count else { throw EngineError("The recording has no microphone track") }
@@ -64,25 +56,99 @@ public enum Transcriber {
         guard let t = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw EngineError("Can't read the microphone")
         }
-        try t.insertTimeRange(try await tracks[micTrack].load(.timeRange), of: tracks[micTrack], at: .zero)
+        let range = try await tracks[micTrack].load(.timeRange)
+        try t.insertTimeRange(range, of: tracks[micTrack], at: .zero)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("mic-\(UUID().uuidString).m4a")
         guard let session = AVAssetExportSession(asset: comp, presetName: AVAssetExportPresetAppleM4A) else {
             throw EngineError("Can't read the microphone")
         }
         try await session.export(to: url, as: .m4a)
-        return url
+        return (url, range.start.seconds)
     }
 }
 
-/// Runs its closure once, from whichever callback gets there first.
-private final class Once: @unchecked Sendable {
+/// One recognition: gathers its results and answers once, with the words,
+/// the error or the cancellation.
+private final class Listener: @unchecked Sendable {
     private let lock = NSLock()
-    private var fired = false
-    func run(_ f: () -> Void) {
+    private let duration: Double
+    private let progress: @Sendable (Double) -> Void
+    private var recognizer: SFSpeechRecognizer?
+    private var task: SFSpeechRecognitionTask?
+    private var answer: CheckedContinuation<[TimedWord], Error>?
+    private var cancelled = false
+    /// Words of finished phrases.
+    private var heard: [TimedWord] = []
+    /// Words of the phrase being recognised.
+    private var hearing: [TimedWord] = []
+
+    init(duration: Double, progress: @escaping @Sendable (Double) -> Void) {
+        self.duration = duration; self.progress = progress
+    }
+
+    func start(_ recognizer: SFSpeechRecognizer, _ request: SFSpeechRecognitionRequest,
+               _ answer: CheckedContinuation<[TimedWord], Error>) {
         lock.lock()
-        guard !fired else { lock.unlock(); return }
-        fired = true
+        self.answer = answer
+        self.recognizer = recognizer
+        let stop = cancelled
         lock.unlock()
-        f()
+        if stop { finish(.failure(CancellationError())); return }
+        let task = recognizer.recognitionTask(with: request) { [self] result, error in
+            if let result { hear(result) } else if let error { end(error) }
+        }
+        lock.lock()
+        self.task = task
+        let stopNow = cancelled
+        lock.unlock()
+        if stopNow { task.cancel() }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let task = task
+        lock.unlock()
+        task?.cancel()
+        finish(.failure(CancellationError()))
+    }
+
+    private func hear(_ result: SFSpeechRecognitionResult) {
+        let words = result.bestTranscription.segments.map {
+            TimedWord($0.substring, start: $0.timestamp, end: $0.timestamp + $0.duration)
+        }
+        lock.lock()
+        // Metadata comes with the end of a phrase; its words' times are then
+        // final, and the next result may start afresh after them.
+        if result.isFinal || result.speechRecognitionMetadata != nil {
+            heard = TimedWord.merging(heard, with: words)
+            hearing = []
+        } else {
+            hearing = words
+        }
+        let all = heard
+        lock.unlock()
+        if let last = words.last, duration > 0 { progress(min(0.99, last.start / duration)) }
+        if result.isFinal { finish(.success(all)) }
+    }
+
+    private func end(_ error: Error) {
+        lock.lock()
+        // An unfinished phrase counts once its words have times.
+        let timed = (hearing.last?.start ?? 0) > 0
+        let all = heard.isEmpty ? hearing : timed ? TimedWord.merging(heard, with: hearing) : heard
+        lock.unlock()
+        // Silence at the end is an error too, but what was heard stands.
+        finish(all.isEmpty ? .failure(error) : .success(all))
+    }
+
+    private func finish(_ result: Result<[TimedWord], Error>) {
+        lock.lock()
+        let answer = answer
+        self.answer = nil
+        task = nil
+        recognizer = nil
+        lock.unlock()
+        answer?.resume(with: result)
     }
 }
