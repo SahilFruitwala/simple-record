@@ -241,19 +241,32 @@ public struct ProjectComposition: @unchecked Sendable {
         for clip in project.clips {
             let range = CMTimeRange(start: time(clip.start), end: time(clip.end))
             guard range.duration > .zero else { continue }
-            for source in sources {
-                let r = range.intersection(source.range)
-                if !r.isEmpty {
-                    try source.target.insertTimeRange(r, of: source.track, at: at + (r.start - range.start))
-                }
-                if source.isVideo { try Self.hold(source.track, source.range, over: range, in: source.target, at: at) }
-            }
             // At normal speed exactly what was inserted: a tick more or less
             // would push the next clip's pictures off its sound.
-            var length = range.duration
-            if abs(clip.speed - 1) > 1e-3 {
-                length = CMTimeMaximum(time(clip.duration), CMTime(value: 1, timescale: timescale))
-                comp.scaleTimeRange(CMTimeRange(start: at, duration: range.duration), toDuration: length)
+            let scaled = abs(clip.speed - 1) > 1e-3
+            let length = scaled ? CMTimeMaximum(time(clip.duration), CMTime(value: 1, timescale: timescale)) : range.duration
+            /// Where a moment of the recording goes. Each piece is scaled on
+            /// its own to whole ticks: scaling the clip in one go rounds the
+            /// pieces to nanoseconds, and they can end after the last
+            /// instruction, which makes the export fail.
+            func place(_ t: CMTime) -> CMTime {
+                guard scaled else { return at + (t - range.start) }
+                let part = (t - range.start).seconds / range.duration.seconds
+                return at + CMTime(value: CMTimeValue((part * Double(length.value)).rounded()), timescale: timescale)
+            }
+            for source in sources {
+                let r = range.intersection(source.range)
+                if !r.isEmpty, place(r.end) > place(r.start) {
+                    let to = CMTimeRange(start: place(r.start), end: place(r.end))
+                    try source.target.insertTimeRange(r, of: source.track, at: to.start)
+                    if scaled { source.target.scaleTimeRange(CMTimeRange(start: to.start, duration: r.duration), toDuration: to.duration) }
+                }
+                // Only where the video ends first: CMTimeRange turns a
+                // backwards range around.
+                let from = CMTimeMaximum(source.range.end, range.start)
+                if source.isVideo, from < range.end {
+                    try Self.hold(source.track, source.range, over: CMTimeRange(start: place(from), end: at + length), in: source.target)
+                }
             }
             parts.append((range: CMTimeRange(start: at, duration: length), sourceStart: range.start.seconds,
                           speed: range.duration.seconds / length.seconds))
@@ -305,12 +318,6 @@ public struct ProjectComposition: @unchecked Sendable {
         mixes.removeAll { !used.contains($0.trackID) }
         videoTracks = videoTracks.filter { used.contains($0.value) }
         let camera = cameraTrack.map(\.trackID).flatMap { used.contains($0) ? $0 : nil }
-        // Speeding up a clip rounds its pictures' times, sometimes to a
-        // nanosecond past the edit's end, and an export fails when any
-        // instant has no instruction.
-        if let last = parts.indices.last, comp.duration > parts[last].range.end {
-            parts[last].range = CMTimeRange(start: parts[last].range.start, end: comp.duration)
-        }
         let instructions = parts.map {
             ClipInstruction(timeRange: $0.range, screenTrack: screenTrack.trackID, cameraTrack: camera,
                             videoTracks: videoTracks, sourceStart: $0.sourceStart, speed: $0.speed, box: box)
@@ -331,19 +338,17 @@ public struct ProjectComposition: @unchecked Sendable {
         return ProjectComposition(asset: comp, video: video, audioMix: mix)
     }
 
-    /// Keeps the last frame of a video up where `range` runs past its end:
-    /// the camera and extra feeds can stop a little before the screen, and
-    /// without a frame the picture would go black.
+    /// Keeps the last frame of a video up over `range` of the edit, where a
+    /// clip runs past the video's end: the camera and extra feeds can stop a
+    /// little before the screen, and without a frame the picture would go
+    /// black.
     private static func hold(_ track: AVAssetTrack, _ have: CMTimeRange, over range: CMTimeRange,
-                             in target: AVMutableCompositionTrack, at: CMTime) throws {
-        let from = CMTimeMaximum(have.end, range.start)
-        let missing = range.end - from
-        guard missing > .zero, have.duration > .zero else { return }
+                             in target: AVMutableCompositionTrack) throws {
+        guard range.duration > .zero, have.duration > .zero else { return }
         // A sliver of the last frame, stretched.
         let sliver = CMTimeMinimum(CMTime(value: 2, timescale: 600), have.duration)
-        let start = at + (from - range.start)
-        try target.insertTimeRange(CMTimeRange(start: have.end - sliver, duration: sliver), of: track, at: start)
-        target.scaleTimeRange(CMTimeRange(start: start, duration: sliver), toDuration: missing)
+        try target.insertTimeRange(CMTimeRange(start: have.end - sliver, duration: sliver), of: track, at: range.start)
+        target.scaleTimeRange(CMTimeRange(start: range.start, duration: sliver), toDuration: range.duration)
     }
 
     /// A player item showing the edit, with speed changes keeping the pitch.
@@ -399,6 +404,9 @@ public enum ProjectExporter {
         session.videoComposition = comp.video
         session.audioMix = comp.audioMix
         session.audioTimePitchAlgorithm = .spectral
+        // Changing the speed of sound leaves up to an eighth of a second
+        // over at the end, which would go on after the picture.
+        session.timeRange = CMTimeRange(start: .zero, duration: try await comp.asset.load(.duration))
 
         let watcher = Task {
             for await state in session.states(updateInterval: 0.1) {
