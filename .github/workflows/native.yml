@@ -25,7 +25,7 @@ jobs:
   # Apple silicon runners are scarce; the Intel ones are a pool of their own,
   # so compile errors and unit test failures show up without waiting for them.
   intel:
-    name: Compile and unit tests (Intel)
+    name: Compile, unit tests and self-test (Intel)
     runs-on: macos-15-intel
     timeout-minutes: 45
     defaults:
@@ -37,6 +37,19 @@ jobs:
         run: swift --version && swift build --build-tests
       - name: Tests
         run: swift test
+      - name: ffmpeg
+        run: command -v ffmpeg && command -v ffprobe || brew install ffmpeg
+      - name: Self-test (record, edit, export, check the sync)
+        timeout-minutes: 15
+        run: SIMPLERECORD="$(swift build --show-bin-path)/SimpleRecord" SELFTEST_DIR="$RUNNER_TEMP" scripts/selftest.sh
+      - name: Keep the self-test's logs and movies
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-intel
+          path: ${{ runner.temp }}/simplerecord-selftest
+          if-no-files-found: ignore
+          retention-days: 7
 
   native:
     name: Native app (Swift) build and tests (macOS)
