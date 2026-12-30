@@ -214,8 +214,13 @@ final class AppModel {
     @ObservationIgnored private var displayLayout: [CGRect] = []
     @ObservationIgnored private var awake: (activity: NSObjectProtocol, options: ProcessInfo.ActivityOptions)?
 
-    /// What was brought over from the earlier app, to tell the user once.
-    var imported: ImportedSettings?
+    /// What was brought over from the earlier app, to tell the user until
+    /// they close the message: on the first run macOS wants a restart for
+    /// Screen Recording, before anyone has read it.
+    var imported: ImportedSettings? {
+        didSet { UserDefaults.standard.set(imported?.notCarried, forKey: Self.importedKey) }
+    }
+    private static let importedKey = "importedNotCarried"
 
     init() {
         let defaults = UserDefaults.standard
@@ -236,7 +241,11 @@ final class AppModel {
         recentProjects = (UserDefaults.standard.stringArray(forKey: "recentProjects") ?? [])
             .map { URL(fileURLWithPath: $0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
-        if let legacy { adopt(legacy) }
+        if let legacy {
+            adopt(legacy)
+        } else if let left = defaults.stringArray(forKey: Self.importedKey) {
+            imported = ImportedSettings(notCarried: left)
+        }
     }
 
     /// The settings of the earlier SimpleRecord app, if it was used on this
