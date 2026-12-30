@@ -93,7 +93,9 @@ public final class LiveSession: @unchecked Sendable {
     private var focus2D = SpringPoint(.center, params: ProjectMotion.focusSpring)
     private var lastPoseTime: Double?
 
-    private var recorder: RawRecorder?
+    /// Set on the main thread, read by the capture queues.
+    private let recorders = RecorderSlot()
+    private var recorder: RawRecorder? { recorders.current }
     private var cursorLog: [CursorSample] = []
     private var cursorTimer: Timer?
 
@@ -104,14 +106,14 @@ public final class LiveSession: @unchecked Sendable {
         cursor = CursorRecorder(textures: CursorTextures(metal: metal))
         screen.onFrame = { [weak self] pb, t in
             self?.screenFrame.value = pb
-            self?.recorder?.screenFrame(pb, at: t)
+            self?.recorders.receiving.forEach { $0.screenFrame(pb, at: t) }
         }
         camera.onFrame = { [weak self] pb, t in
             self?.cameraFrame.value = pb
-            self?.recorder?.cameraFrame(pb, at: t)
+            self?.recorders.receiving.forEach { $0.cameraFrame(pb, at: t) }
         }
         feeds.onFrame = { [weak self] key, pb, t in
-            self?.recorder?.feedFrame(key, pb, at: t)
+            self?.recorders.receiving.forEach { $0.feedFrame(key, pb, at: t) }
         }
         screen.onAudio = { [weak self] raw, kind in
             guard let self else { return }
@@ -119,7 +121,8 @@ public final class LiveSession: @unchecked Sendable {
             // file and live outputs, so every output hears the same voice.
             let sb = kind == .microphone ? self.micFilter.process(raw) : raw
             self.levels.update(sb, kind: kind)
-            self.recorder?.audio(sb, kind: kind, delay: kind == .microphone ? self.micFilter.latency : 0)
+            let delay = kind == .microphone ? self.micFilter.latency : 0
+            self.recorders.receiving.forEach { $0.audio(sb, kind: kind, delay: delay) }
             if self.liveRunning { self.liveAudioIn(sb, kind: kind) }
         }
     }
@@ -533,29 +536,56 @@ public final class LiveSession: @unchecked Sendable {
         return s
     }
 
+    /// What went wrong with the running recording (the disk is full, the
+    /// camera stopped), or with the last one. Nil when all is well.
+    public var recordingProblem: String? { recorders.problem }
+
+    /// Saves the running recording's project and pointer log as it goes.
+    private var journal: RecordingJournal?
+    /// How much of `cursorLog`, and how many pointer images, are saved.
+    private var savedSamples = 0
+    private var savedImages = 0
+
     /// Starts recording a new project in `folder`.
     @MainActor
     public func startRecording(_ s: RecorderSettings, in folder: URL, name: String) throws -> ProjectFiles {
         guard recorder == nil else { throw EngineError("Already recording") }
         let files = ProjectFiles.new(in: folder, name: name)
+        let firstScreen = screenFrame.value, firstCamera = s.camera ? cameraFrame.value : nil
         let screenSize = screenFrame.size ?? screen.display.map { ($0.width, $0.height) } ?? (2560, 1600)
         let camSize = s.camera ? cameraFrame.size.map { evenSize(aspect: Double($0.0) / Double($0.1), longSide: min(max($0.0, $0.1), 1920)) } : nil
-        let r = try RawRecorder(files: files, fps: s.fps, screenSize: (screenSize.0 & ~1, screenSize.1 & ~1),
+        let r: RawRecorder
+        do {
+            journal = try RecordingJournal(files)
+            r = try RawRecorder(files: files, fps: s.fps, screenSize: (screenSize.0 & ~1, screenSize.1 & ~1),
                                 cameraSize: camSize, systemAudio: s.systemAudio, microphone: s.microphone,
-                                firstScreen: screenFrame.value, firstCamera: s.camera ? cameraFrame.value : nil,
+                                firstScreen: firstScreen, firstCamera: firstCamera,
                                 feedSizes: feeds.frameSizes(), quality: s.quality)
-        recorder = r
+        } catch {
+            journal = nil
+            try? FileManager.default.removeItem(at: files.folder)
+            throw error
+        }
+        recorders.start(r)
+        // The screen may have changed, and stood still since, while the
+        // encoders were starting.
+        if let now = screenFrame.value, now !== firstScreen { r.screenFrame(now, at: r.start) }
         Log.record.info("Recording \(files.folder.lastPathComponent, privacy: .public): screen \(screenSize.0)x\(screenSize.1), camera \(camSize != nil), \(s.fps) fps")
         cursorLog = []
+        savedSamples = 0
+        savedImages = 0
         sceneLog = []
         announceLog = []
         recordedLook = s.look
         cursor.start()
         let area = screen.captureArea
-        let timer = Timer(timeInterval: 1.0 / Double(s.fps), repeats: true) { [weak self] _ in
+        saveProgress(r, area: area)
+        let fps = s.fps
+        let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let r = self.recorder, !r.isPaused else { return }
-                self.cursorLog.append(self.cursor.sample(t: r.elapsed, area: area))
+                self.logCursor(at: r.elapsed, fps: fps, area: area)
+                if self.cursorLog.count - self.savedSamples >= fps * 2 { self.saveProgress(r, area: area) }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -563,44 +593,94 @@ public final class LiveSession: @unchecked Sendable {
         return files
     }
 
+    /// Logs the pointer in the frame `t` falls in. Zooms take a sample's time
+    /// from its place in the log, so frames the timer missed are filled in.
+    @MainActor
+    private func logCursor(at t: Double, fps: Int, area: CGRect) {
+        let frame = Int(t * Double(fps))
+        guard frame >= cursorLog.count else { return }
+        let sample = cursor.sample(t: t, area: area)
+        var missed = cursorLog.last ?? sample
+        missed.click = false
+        missed.key = false
+        while cursorLog.count < frame {
+            missed.t = Double(cursorLog.count) / Double(fps)
+            cursorLog.append(missed)
+        }
+        cursorLog.append(sample)
+    }
+
+    /// Saves what recovery needs beside the movies: the new part of the
+    /// pointer log, new pointer images, and the project as it stands.
+    @MainActor
+    private func saveProgress(_ r: RawRecorder, area: CGRect) {
+        guard let journal, let look = recordedLook else { return }
+        let images = cursor.images
+        if images.count > savedImages {
+            try? cursor.saveImages(to: r.files.cursors)
+            savedImages = images.count
+        }
+        let part = EventLog(fps: r.fps, width: r.screenSize.0, height: r.screenSize.1, pointsWide: area.width,
+                            frames: Array(cursorLog[savedSamples...]), cursors: images)
+        savedSamples = cursorLog.count
+        journal.save(part, makeProject(r, duration: r.elapsed, look: look, scenes: sceneLog, announcements: announceLog))
+    }
+
+    private func makeProject(_ r: RawRecorder, duration: Double, look: Look, scenes: [SceneChange],
+                             announcements: [ShownAnnouncement]) -> EditProject {
+        let cam = r.savedCamera, feeds = r.savedFeeds
+        var info = RecordingInfo(fps: r.fps, duration: duration, screenWidth: r.screenSize.0, screenHeight: r.screenSize.1,
+                                 cameraWidth: cam?.0, cameraHeight: cam?.1,
+                                 systemAudioTrack: r.systemAudioTrack, micTrack: r.micTrack)
+        info.feeds = feeds.isEmpty ? nil : feeds
+        var p = EditProject(name: r.files.folder.deletingPathExtension().lastPathComponent, recording: info, look: look)
+        p.sceneChanges = scenes
+        p.announcements = announcements
+        return p
+    }
+
     public func setPaused(_ paused: Bool) {
         recorder?.setPaused(paused)
     }
 
     /// Stops, finishes the files and writes the project, with zooms found
-    /// from the clicks.
+    /// from the clicks. If writing the screen failed on the way, the part
+    /// that was saved is still made into a project (see `recordingProblem`).
     @MainActor
     public func stopRecording(_ s: RecorderSettings) async throws -> ProjectFiles {
-        guard let r = recorder else { throw EngineError("Not recording") }
+        guard let r = recorders.stop() else { throw EngineError("Not recording") }
         cursorTimer?.invalidate()
         cursorTimer = nil
         cursor.stop()
-        recorder = nil
-        let duration = try await r.finish()
+        // Take this recording's state before waiting: another can start
+        // meanwhile.
+        let journal = self.journal
+        self.journal = nil
+        let look = recordedLook ?? s.look, scenes = sceneLog, shown = announceLog
+        recordedLook = nil
+        sceneLog = []
+        announceLog = []
+        let log = EventLog(fps: r.fps, width: r.screenSize.0, height: r.screenSize.1,
+                           pointsWide: screen.captureArea.width, frames: cursorLog, cursors: cursor.images)
+        cursorLog = []
+        do { try cursor.saveImages(to: r.files.cursors) } catch {
+            Log.record.error("Couldn't save the pointer images: \(error.localizedDescription, privacy: .public)")
+        }
+
+        var duration = 0.0
+        var failure: Error?
+        do { duration = try await r.finish() } catch { failure = error; duration = r.elapsed }
+        recorders.done(r)
         Log.record.info("Stopped after \(duration, format: .fixed(precision: 1)) s")
 
-        let area = screen.captureArea
-        let screenSize = screenFrame.size ?? (1920, 1080)
-        let log = EventLog(fps: r.fps, width: screenSize.0, height: screenSize.1,
-                           pointsWide: area.width, frames: cursorLog, cursors: cursor.images)
-        try cursor.saveImages(to: r.files.cursors)
-        try r.files.save(log)
-
-        let cam = FileManager.default.fileExists(atPath: r.files.camera.path) ? cameraFrame.size : nil
-        let info = RecordingInfo(fps: r.fps, duration: duration, screenWidth: screenSize.0 & ~1,
-                                 screenHeight: screenSize.1 & ~1, cameraWidth: cam?.0, cameraHeight: cam?.1,
-                                 systemAudioTrack: r.systemAudioTrack, micTrack: r.micTrack)
-        var recInfo = info
-        recInfo.feeds = r.feedFiles.isEmpty ? nil : r.feedFiles
-        var project = EditProject(name: r.files.folder.deletingPathExtension().lastPathComponent, recording: recInfo,
-                                  look: recordedLook ?? s.look)
-        project.sceneChanges = sceneLog
-        project.announcements = announceLog
-        announceLog = []
-        sceneLog = []
-        recordedLook = nil
-        project.autoZoom(log)
-        try r.files.save(project)
+        let project = makeProject(r, duration: duration, look: look, scenes: scenes, announcements: shown)
+        if let failure {
+            Log.record.error("Finishing failed: \(failure.localizedDescription, privacy: .public)")
+            await journal?.leave(log, project)
+            do { _ = try await RecordingRecovery.recover(r.files) } catch { throw failure }
+            return r.files
+        }
+        if let journal { try await journal.complete(log, project) }
         return r.files
     }
 }
