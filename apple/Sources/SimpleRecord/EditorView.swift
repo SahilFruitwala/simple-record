@@ -35,7 +35,8 @@ struct EditorView: View {
             }
         }
         .navigationTitle(model.project.name)
-        .onAppear { model.undoManager = undoManager }
+        .onAppear { model.undoManager = undoManager; model.opened() }
+        .onDisappear { model.closed() }
         .onChange(of: undoManager) { _, m in model.undoManager = m }
         .preferredColorScheme(.dark)
         .focusable()
@@ -110,6 +111,7 @@ struct EditorHeader: View {
                 ProgressView(value: p).frame(width: 120)
                 Text("Exporting \(Int(p * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .contentTransition(.numericText())
+                Button("Cancel") { model.cancelExport() }.buttonStyle(.bordered)
             } else {
                 if let url = model.exported {
                     Button {
@@ -226,11 +228,10 @@ struct EditTimeline: View {
 
                 // Zooms, placed where their recording time lands in the edit.
                 ForEach(model.project.zooms) { z in
-                    if let a = model.project.outputTime(at: z.start) {
-                        let b = model.project.outputTime(at: z.end) ?? (a + z.duration)
+                    if let span = model.project.outputSpan(from: z.start, to: z.end) {
                         ZoomBar(model: model, zoom: z, pps: pps)
-                            .frame(width: max(10, (b - a) * pps), height: 30)
-                            .offset(x: a * pps, y: 56)
+                            .frame(width: max(10, (span.end - span.start) * pps), height: 30)
+                            .offset(x: span.start * pps, y: 56)
                             .transition(.scale(scale: 0.7).combined(with: .opacity))
                     }
                 }
@@ -280,10 +281,10 @@ struct ClipBar: View {
                 }
             }
             .overlay(alignment: .leading) { TrimHandle(edge: .leading) { d, from in
-                model.edit("Trim") { $0.trim(clip.id, start: from + d * clip.speed) }
+                model.edit("Trim", continuous: true) { $0.trim(clip.id, start: from + d * clip.speed) }
             } origin: { clip.start } }
             .overlay(alignment: .trailing) { TrimHandle(edge: .trailing) { d, from in
-                model.edit("Trim") { $0.trim(clip.id, end: from + d * clip.speed) }
+                model.edit("Trim", continuous: true) { $0.trim(clip.id, end: from + d * clip.speed) }
             } origin: { clip.end } }
     }
 }
@@ -354,11 +355,14 @@ struct ZoomBar: View {
                     .lineLimit(1)
             }
             .overlay(alignment: .leading) { TrimHandle(edge: .leading) { d, from in
-                model.updateZoom(zoom.id, name: "Resize Zoom") { $0.start = (from + d).clamped(0, $0.end - 0.3) }
+                model.updateZoom(zoom.id, name: "Resize Zoom") { z in
+                    z.start = model.project.recordingTime(from, movedBy: d).clamped(0, max(0, z.end - 0.3))
+                }
             } origin: { zoom.start } }
             .overlay(alignment: .trailing) { TrimHandle(edge: .trailing) { d, from in
-                model.updateZoom(zoom.id, name: "Resize Zoom") {
-                    $0.end = (from + d).clamped($0.start + 0.3, model.project.recording.duration)
+                model.updateZoom(zoom.id, name: "Resize Zoom") { z in
+                    z.end = model.project.recordingTime(from, movedBy: d)
+                        .clamped(z.start + 0.3, max(z.start + 0.3, model.project.recording.duration))
                 }
             } origin: { zoom.end } }
             .scaleEffect(drag != nil ? 1.03 : 1)
@@ -376,7 +380,7 @@ struct ZoomBar: View {
             if drag == nil { drag = (zoom.start, zoom.end) }
             let d = Double(v.translation.width) / pps
             let len = drag!.end - drag!.start
-            let start = (drag!.start + d).clamped(0, max(0, model.project.recording.duration - len))
+            let start = model.project.recordingTime(drag!.start, movedBy: d).clamped(0, max(0, model.project.recording.duration - len))
             model.updateZoom(zoom.id, name: "Move Zoom") { z in
                 let shift = start - z.start
                 z.start = start
@@ -411,7 +415,7 @@ struct SelectionInspector: View {
                     model.updateZoom(id, name: "Follow Pointer") { $0.followsCursor = v }
                 }))
                 HStack {
-                    Button("Apply Level to All") { model.edit("Zoom Level") { $0.setZoomLevel(z.level) } }
+                    Button("Apply Level to All") { model.edit("Zoom Levels") { $0.setZoomLevel(z.level) } }
                     Spacer()
                     Button("Remove", role: .destructive) { model.removeZoom(id) }
                 }
@@ -565,7 +569,7 @@ struct EditorInspector: View {
                             SelectionInspector(model: model)
                         }
                     case .look:
-                        LookInspector(look: model.binding(\.look, "Change Look"), hasCamera: model.project.recording.hasCamera,
+                        LookInspector(look: model.look, hasCamera: model.project.recording.hasCamera,
                                       cameraID: .constant(nil))
                     case .sound: AudioPanel(model: model)
                     case .captions:
