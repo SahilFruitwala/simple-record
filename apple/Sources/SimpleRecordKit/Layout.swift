@@ -66,6 +66,14 @@ public enum SceneTemplate: String, Codable, CaseIterable, Identifiable, Sendable
     public var usesScreen: Bool { self != .cam }
     /// The camera is a draggable overlay styled by `PipSpec`.
     public var hasPip: Bool { self == .screenCam || self == .presenter }
+    /// The screen and camera have a piece of the frame each, and
+    /// `PipSpec.share` says how much is the camera's.
+    public var hasShare: Bool { [.sideBySide, .camScreen, .split, .vertical].contains(self) }
+    /// The shares the camera can have.
+    public static let cameraShares = 0.15...0.7
+    /// The camera's share when none is chosen (about, side by side: that
+    /// depends on the screen's shape).
+    public var cameraShare: Double { self == .sideBySide || self == .camScreen ? 0.33 : 0.5 }
     /// Shows the screen (so it can wear a device frame).
     public var usesScreenLayer: Bool { self != .cam }
 
@@ -298,6 +306,9 @@ private struct Skipped: Decodable {
 public struct PipSpec: Codable, Hashable, Sendable {
     /// Width as a fraction of the output width.
     public var size: Double = 0.22
+    /// The camera's part (0-1) of a layout that gives the screen and camera
+    /// a piece each, instead of the layout's own. Shared by those layouts.
+    public var share: Double?
     public var place: Place = .corner(.bottomRight)
     public var shape: LayerShape = .rounded
     public var roundness: Double = 0.35
@@ -310,13 +321,14 @@ public struct PipSpec: Codable, Hashable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case size, place, shape, roundness, border, borderColor, shadow, mirror, effects
+        case size, share, place, shape, roundness, border, borderColor, shadow, mirror, effects
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = PipSpec()
         size = c.decode(.size, or: d.size)
+        share = c.decode(.share, or: nil)
         place = c.decode(.place, or: d.place)
         shape = c.decode(.shape, or: d.shape)
         roundness = c.decode(.roundness, or: d.roundness)
@@ -553,6 +565,7 @@ extension SceneTemplate {
         let shadow = env.background.shadow.clamped(0, 1)
         func rounded(_ r: Rect) -> Style { .rounded(radius, r.w, r.h, shadow: shadow) }
         let pip = env.pip
+        let share = (pip.share ?? cameraShare).clamped(Self.cameraShares.lowerBound, Self.cameraShares.upperBound)
         let sa = max(env.screenAspect, 0.01)
         let full = Rect(x: 0, y: 0, w: w, h: h)
 
@@ -597,20 +610,21 @@ extension SceneTemplate {
         case .vertical where h > w:
             // Shorts: the screen edge to edge on top, cropped to follow the
             // pointer, the camera below.
-            let top = (h * 0.5).rounded()
+            let top = (h * (1 - share)).rounded()
             layers = [Placed(key: "screen", content: .screen, rect: Rect(x: 0, y: 0, w: w, h: top), fit: .cover),
                       cam(Rect(x: 0, y: top, w: w, h: h - top), .cover, Style())]
         case .sideBySide, .camScreen, .vertical:
-            var (s, c) = sideBySideBoxes(w: w, h: h, m: m, sa: sa, vertical: self == .vertical)
+            var (s, c) = sideBySideBoxes(w: w, h: h, m: m, sa: sa, vertical: self == .vertical,
+                                         share: pip.share == nil ? nil : share)
             if self == .camScreen { (s, c) = swapPlaces(s, c) }
             layers = [screen(s, rounded(s)), cam(c, .cover, camStyle(c))]
         case .split:
             let half: (Rect, Rect)
             if w >= h {
-                let hw = (w / 2).rounded()
+                let hw = (w * (1 - share)).rounded()
                 half = (Rect(x: 0, y: 0, w: hw, h: h), Rect(x: hw, y: 0, w: w - hw, h: h))
             } else {
-                let hh = (h / 2).rounded()
+                let hh = (h * (1 - share)).rounded()
                 half = (Rect(x: 0, y: 0, w: w, h: hh), Rect(x: 0, y: hh, w: w, h: h - hh))
             }
             layers = [screen(contain(sa, half.0), Style()), cam(half.1, .cover, Style())]
@@ -629,7 +643,24 @@ extension SceneTemplate {
 
 /// The two boxes of a two-piece layout: side by side on a landscape frame,
 /// stacked on a portrait one, centered as a group.
-func sideBySideBoxes(w: Double, h: Double, m: Double, sa: Double, vertical: Bool) -> (Rect, Rect) {
+/// `share` is the camera's part of the two, or nil for the usual sizes.
+func sideBySideBoxes(w: Double, h: Double, m: Double, sa: Double, vertical: Bool, share: Double? = nil) -> (Rect, Rect) {
+    if let share, w >= h {
+        // As high as fits; the camera is as high as the screen.
+        let hs = min((w - 3 * m) * (1 - share) / sa, h - 2 * m).rounded(.down)
+        let ws = (hs * sa).rounded()
+        let wc = min(ws * share / (1 - share), w - 3 * m - ws).rounded()
+        let x0 = ((w - ws - wc - m) / 2).rounded()
+        let y = ((h - hs) / 2).rounded()
+        return (Rect(x: x0, y: y, w: ws, h: hs), Rect(x: x0 + ws + m, y: y, w: wc, h: hs))
+    }
+    if let share {
+        let hc = ((h - 3 * m) * share).rounded()
+        let hs = min((w - 2 * m) / sa, h - 3 * m - hc).rounded(.down)
+        let ws = (hs * sa).rounded()
+        let y0 = ((h - hs - hc - m) / 2).rounded()
+        return (Rect(x: ((w - ws) / 2).rounded(), y: y0, w: ws, h: hs), Rect(x: m, y: y0 + hs + m, w: w - 2 * m, h: hc))
+    }
     if w >= h {
         let camAspect = 0.75
         let hs = min((w - 3 * m) / (sa + camAspect), h - 2 * m).rounded(.down)

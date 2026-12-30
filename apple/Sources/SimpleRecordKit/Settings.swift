@@ -124,6 +124,7 @@ public struct Look: Codable, Hashable, Sendable {
         l.overlays = l.overlays.map(\.normalized)
         l.zoomLevel = l.zoomLevel.clamped(SmartZoom.levels.lowerBound, SmartZoom.levels.upperBound)
         l.pip.size = l.pip.size.clamped(0.08, 0.6)
+        l.pip.share = l.pip.share?.clamped(SceneTemplate.cameraShares.lowerBound, SceneTemplate.cameraShares.upperBound)
         l.pip.roundness = l.pip.roundness.clamped(0, 1)
         l.pip.shadow = l.pip.shadow.clamped(0, 1)
         l.background.inset = l.background.inset.clamped(0, 0.25)
@@ -166,6 +167,8 @@ public struct Look: Codable, Hashable, Sendable {
     public var usesScreen: Bool { arrangement.map { $0.screen != nil } ?? scene.usesScreenLayer }
     /// Whether the camera is a bubble placed by `pip` (not arranged).
     public var hasPip: Bool { arrangement == nil && scene.hasPip }
+    /// Whether `pip.share` sizes the camera.
+    public var hasShare: Bool { arrangement == nil && scene.hasShare }
 
     /// Whether `o` places the screen and camera differently (a new layout,
     /// as opposed to the same one restyled).

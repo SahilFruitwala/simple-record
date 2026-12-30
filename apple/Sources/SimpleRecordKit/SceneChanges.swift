@@ -58,8 +58,8 @@ extension EditProject {
             if l.device == old.device { l.device = new.device }
             if l.overlays == old.overlays { l.overlays = new.overlays }
             var (from, to) = (old.pip, new.pip)
-            (from.size, from.place) = (l.pip.size, l.pip.place)
-            (to.size, to.place) = (l.pip.size, l.pip.place)
+            (from.size, from.share, from.place) = (l.pip.size, l.pip.share, l.pip.place)
+            (to.size, to.share, to.place) = (l.pip.size, l.pip.share, l.pip.place)
             if l.pip == from { l.pip = to }
             return l
         }

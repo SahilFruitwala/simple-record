@@ -51,7 +51,8 @@ struct LookInspector: View {
             if pages.contains(.camera) {
                 if hasCamera && look.usesCamera {
                     InspectorSection(pages.count == 1 ? "" : "Camera") {
-                        CameraControls(pip: $look.pip, hasPip: look.hasPip, cameras: cameras, cameraID: $cameraID)
+                        CameraControls(pip: $look.pip, hasPip: look.hasPip, usualShare: look.hasShare ? look.scene.cameraShare : nil,
+                                       cameras: cameras, cameraID: $cameraID)
                     }
                 } else if pages.count == 1 {
                     EmptyNote(symbol: "video.slash",
@@ -223,6 +224,9 @@ struct CanvasPicker: View {
 struct CameraControls: View {
     @Binding var pip: PipSpec
     var hasPip: Bool
+    /// The camera's usual part of a layout it shares with the screen; nil in
+    /// other layouts.
+    var usualShare: Double?
     var cameras: [DeviceInfoItem]
     @Binding var cameraID: String?
 
@@ -259,6 +263,15 @@ struct CameraControls: View {
                 }
                 LabeledSlider(title: "Border", value: $pip.border, range: 0...16, format: .pixels)
                 LabeledSlider(title: "Shadow", value: $pip.shadow, range: 0...1, format: .percent)
+            }
+            if let usual = usualShare {
+                LabeledSlider(title: "Size", value: Binding(get: { pip.share ?? usual }, set: { pip.share = $0 }),
+                              range: SceneTemplate.cameraShares, format: .percent)
+                if pip.share != nil {
+                    Button("Usual Size") {
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { pip.share = nil }
+                    }
+                }
             }
             Toggle("Mirror", isOn: $pip.mirror)
             CameraEffectsControls(effects: $pip.effects)
