@@ -305,6 +305,12 @@ public struct ProjectComposition: @unchecked Sendable {
         mixes.removeAll { !used.contains($0.trackID) }
         videoTracks = videoTracks.filter { used.contains($0.value) }
         let camera = cameraTrack.map(\.trackID).flatMap { used.contains($0) ? $0 : nil }
+        // Speeding up a clip rounds its pictures' times, sometimes to a
+        // nanosecond past the edit's end, and an export fails when any
+        // instant has no instruction.
+        if let last = parts.indices.last, comp.duration > parts[last].range.end {
+            parts[last].range = CMTimeRange(start: parts[last].range.start, end: comp.duration)
+        }
         let instructions = parts.map {
             ClipInstruction(timeRange: $0.range, screenTrack: screenTrack.trackID, cameraTrack: camera,
                             videoTracks: videoTracks, sourceStart: $0.sourceStart, speed: $0.speed, box: box)

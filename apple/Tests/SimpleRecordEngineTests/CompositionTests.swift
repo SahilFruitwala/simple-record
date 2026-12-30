@@ -34,6 +34,12 @@ final class CompositionTests: XCTestCase {
         let files = ProjectFiles(folder)
         try await movie(files.screen, frames: 60)
         try await movie(files.camera, frames: 30)
+        return try await build(clips: clips)
+    }
+
+    /// `clips` of the movies already in the folder.
+    private func build(clips: [Clip]) async throws -> ProjectComposition {
+        let files = ProjectFiles(folder)
         let rec = RecordingInfo(fps: 30, duration: 2, screenWidth: 320, screenHeight: 240, cameraWidth: 320, cameraHeight: 240)
         var project = EditProject(name: "Test", recording: rec, look: Look())
         project.clips = clips
@@ -73,6 +79,23 @@ final class CompositionTests: XCTestCase {
         }
         let length = try await comp.asset.load(.duration)
         XCTAssertEqual(at.seconds, length.seconds, accuracy: 0.002)
+    }
+
+    /// Speeding up a clip rounds its pictures' times, sometimes to just past
+    /// the edit's end. Without an instruction there, exports fail (-11841).
+    func testSpedUpEndingsAreCoveredToTheirLastInstant() async throws {
+        let files = ProjectFiles(folder)
+        try await movie(files.screen, frames: 60)
+        try await movie(files.camera, frames: 30)
+        for i in 0..<60 {
+            let start = 0.5 + Double(i) / 600
+            for speed in [1.5, 2, 3] {
+                let comp = try await build(clips: [Clip(start: 0, end: 0.4), Clip(start: start, end: 2, speed: speed)])
+                let whole = CMTimeRange(start: .zero, duration: try await comp.asset.load(.duration))
+                let valid = try await comp.video.isValid(for: comp.asset, timeRange: whole, validationDelegate: nil)
+                XCTAssertTrue(valid, "from \(start) s at \(speed)x")
+            }
+        }
     }
 
     /// H.264 above 1440p is encoded without AVAssetExportSession: it has the
