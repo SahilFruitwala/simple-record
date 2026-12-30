@@ -72,6 +72,7 @@ public struct CursorTrack: Sendable {
 
         mutating func point(at t: Double) -> Point {
             guard !frames.isEmpty else { return .center }
+            guard !frames.isEmpty else { return .center }
             while i + 1 < frames.count, frames[i + 1].t <= t { i += 1 }
             let a = frames[i]
             guard i + 1 < frames.count, t > a.t else { return a.point }

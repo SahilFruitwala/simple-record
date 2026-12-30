@@ -12,6 +12,13 @@ private func eventLog(_ frames: [CursorSample]) -> EventLog {
 }
 
 final class PointerTimeTests: XCTestCase {
+    func testARecordingWithoutPointerSamplesHasATrackToo() {
+        let empty = EventLog(fps: 60, width: 1920, height: 1080, pointsWide: 1920, frames: [], cursors: [])
+        let c = CursorTrack(log: empty, style: CursorStyle())
+        XCTAssertEqual(c.position.value(at: 1), .center)
+        XCTAssertFalse(c.isDown(at: 1))
+    }
+
     /// The recorder skips samples while the Mac is busy: what comes after a
     /// gap stays at its own time.
     func testSkippedSamplesDontShiftTheRest() {
