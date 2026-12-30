@@ -55,10 +55,19 @@ struct SRTCrypto {
     }
 }
 
+/// A socket, closed exactly once however its owner ends: closing it twice
+/// could close a file someone else just opened.
+private final class SocketHandle {
+    let fd: Int32
+    init(_ fd: Int32) { self.fd = fd }
+    deinit { if fd >= 0 { close(fd) } }
+}
+
 /// An SRT caller connection over a UDP socket: handshake, data packets,
 /// ACK/ACKACK, retransmission on NAK, keepalives, too-late drop.
 final class SRTConnection {
-    private let fd: Int32
+    private let socketHandle: SocketHandle
+    private var fd: Int32 { socketHandle.fd }
     private var peer: UInt32 = 0
     private let start = Date()
     private var nextSeq: UInt32
@@ -80,7 +89,8 @@ final class SRTConnection {
             throw EngineError("\(u.host) has no address")
         }
         defer { freeaddrinfo(res) }
-        fd = socket(ai.pointee.ai_family, SOCK_DGRAM, IPPROTO_UDP)
+        let fd = socket(ai.pointee.ai_family, SOCK_DGRAM, IPPROTO_UDP)
+        socketHandle = SocketHandle(fd)
         guard fd >= 0, connect(fd, ai.pointee.ai_addr, ai.pointee.ai_addrlen) == 0 else {
             throw EngineError("Can't reach \(u.host)")
         }
@@ -96,7 +106,6 @@ final class SRTConnection {
         let induction = SRTHandshake(version: 4, enc: 0, ext: 2, isn: isn, kind: SRT.hsInduction, socket: me, cookie: 0)
         let reply = try exchange(SRT.control(SRT.ctrlHandshake, info: 0, ts: 0, dest: 0, induction.encode())) { $0.kind == SRT.hsInduction }
         guard reply.version == 5, reply.ext == SRT.hsMagic else {
-            close(fd)
             throw EngineError("The server doesn't speak SRT 1.3+ (handshake version \(reply.version))")
         }
         // Conclusion: our settings.
@@ -109,27 +118,23 @@ final class SRTConnection {
                                       kind: SRT.hsConclusion, socket: me, cookie: reply.cookie, exts: exts)
         let done = try exchange(SRT.control(SRT.ctrlHandshake, info: 0, ts: ts, dest: 0, conclusion.encode())) { $0.kind != SRT.hsInduction }
         guard done.kind == SRT.hsConclusion else {
-            close(fd)
             throw EngineError("The SRT server refused the connection: \(SRT.rejectReason(done.kind))")
         }
         if crypto != nil {
             guard let km = done.exts.first(where: { $0.type == SRT.extKMRsp }) else {
-                close(fd); throw EngineError("The SRT server didn't accept encryption")
+                throw EngineError("The SRT server didn't accept encryption")
             }
             if km.data.count == 4 {
-                close(fd)
                 throw EngineError("SRT encryption refused: \(km.data[3] == 3 ? "wrong passphrase" : km.data[3] == 4 ? "the server has no passphrase" : "key exchange failed")")
             }
         }
         guard done.exts.contains(where: { $0.type == SRT.extHSRsp }) else {
-            close(fd); throw EngineError("The SRT server sent no handshake response")
+            throw EngineError("The SRT server sent no handshake response")
         }
         peer = done.socket
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         lastHeard = Date()
     }
-
-    deinit { close(fd) }
 
     /// Sends a handshake until a matching reply arrives (3 s).
     private func exchange(_ packet: [UInt8], want: (SRTHandshake) -> Bool) throws -> SRTHandshake {
@@ -141,14 +146,17 @@ final class SRTConnection {
             _ = packet.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, packet.count, 0) }
             while true {
                 let n = recv(fd, &buf, buf.count, 0)
-                if n < 0 { break }
+                if n < 0 {
+                    // Nothing listens there: say so, instead of asking again at full speed.
+                    if errno == ECONNREFUSED { throw EngineError("The SRT server refused the connection (is it listening?)") }
+                    break
+                }
                 if n >= 16, buf[0] & 0x80 != 0, (UInt16(buf[0]) << 8 | UInt16(buf[1])) & 0x7FFF == SRT.ctrlHandshake,
                    let h = SRTHandshake.decode(Array(buf[16..<n])), want(h) {
                     return h
                 }
             }
         }
-        close(fd)
         throw EngineError("The SRT server didn't answer (is it listening, and is UDP allowed?)")
     }
 
@@ -175,6 +183,7 @@ final class SRTConnection {
         let p = be32w(seq) + be32w(0b11 << 30 | kk << 27 | msg) + be32w(ts) + be32w(peer) + body
         try rawSend(p)
         unacked.append((seq, Date(), p))
+        sent += 1
         if unacked.count > Int(SRT.flowWindow) { unacked.removeFirst() }
     }
 
@@ -225,9 +234,20 @@ final class SRTConnection {
             }
         }
         let now = Date()
+        let waiting = unacked.count
         unacked.removeAll { now.timeIntervalSince($0.at) > dropAfter }
+        late += waiting - unacked.count
         if now.timeIntervalSince(lastHeard) > 5 { throw EngineError("The SRT server stopped answering") }
         if now.timeIntervalSince(lastSent) > 1 { try rawSend(SRT.control(SRT.ctrlKeepalive, info: 0, ts: ts, dest: peer)) }
+    }
+
+    /// Packets sent, and those never acknowledged in time to be played.
+    private var sent = 0, late = 0
+
+    /// The share of packets the network lost for good since the last call.
+    func takeLoss() -> Double {
+        defer { sent = 0; late = 0 }
+        return Double(late) / Double(max(sent, 1))
     }
 
     func shutdown() {
@@ -243,12 +263,15 @@ private func be32w(_ n: UInt32) -> [UInt8] { [UInt8(n >> 24), UInt8(n >> 16 & 0x
 public final class SRTOutput: LiveStreamOutput, @unchecked Sendable {
     private let url: SRTURL
     private let lock = NSLock()
-    private var ts: [UInt8] = []
+    /// Frames and sound already muxed: whole TS packets, one item each.
+    private var queue = StreamQueue<[UInt8]>(dropsAudio: true)
     private var muxer = TS.Muxer()
+    /// Host time of the first frame: 0 on the stream's clock.
     private var startPTS: Double?
-    private var sentKeyframe = false
+    private var wantKeyframe = false
+    /// Over 2% of the packets were lost for good in the last two seconds.
+    private var losing = false
     private var stopped = false
-    private var thread: Thread?
     public var onState: ((RTMPOutput.State) -> Void)?
 
     public init(url: SRTURL) { self.url = url }
@@ -257,81 +280,130 @@ public final class SRTOutput: LiveStreamOutput, @unchecked Sendable {
         let t = Thread { [weak self] in self?.run() }
         t.name = "srt"
         t.qualityOfService = .userInitiated
-        thread = t
         t.start()
     }
 
     public func stop() {
-        lock.withLock { stopped = true }
-        onState?(.stopped)
+        let was = lock.withLock { () -> Bool in
+            defer { stopped = true }
+            return stopped
+        }
+        if !was { onState?(.stopped) }
     }
 
-    private func pts90(_ seconds: Double) -> UInt64 {
-        if startPTS == nil { startPTS = seconds }
-        return UInt64(max(0, (seconds - (startPTS ?? seconds)) * 90_000)) + TS.pcrLead
+    private var isStopped: Bool { lock.withLock { stopped } }
+
+    /// Reports a state, unless `stop` already reported the last one.
+    private func report(_ s: RTMPOutput.State) {
+        if !isStopped { onState?(s) }
+    }
+
+    /// 90 kHz stream time, far enough in that the clock reference is never
+    /// negative.
+    private static func pts90(_ pts: Double, from start: Double) -> UInt64 {
+        UInt64(max(0, (pts - start) * 90_000).rounded()) + TS.pcrLead
     }
 
     public func video(_ sb: CMSampleBuffer) {
         guard let data = sb.dataBuffer, let fmt = sb.formatDescription else { return }
         let key = sb.isKeyframe
+        let pts = sb.presentationTimeStamp.seconds
+        guard pts.isFinite, lock.withLock({ queue.admits(video: true, key: key, at: pts) }) else { return }
         var bytes = [UInt8](repeating: 0, count: CMBlockBufferGetDataLength(data))
         CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: bytes.count, destination: &bytes)
         let annexB = TS.annexB(bytes, key: key, paramSets: key ? Self.parameterSets(fmt) : [])
         lock.withLock {
-            if !sentKeyframe { guard key else { return }; sentKeyframe = true }
-            muxer.video(pts: pts90(sb.presentationTimeStamp.seconds), key: key, annexB, &ts)
-            if ts.count > 4_000_000 { ts.removeAll(); sentKeyframe = false } // far behind: start at the next keyframe
+            let start = startPTS ?? pts
+            startPTS = start
+            var out: [UInt8] = []
+            muxer.video(pts: Self.pts90(pts, from: start), key: key, annexB, &out)
+            queue.append(out, video: true, at: pts)
         }
     }
 
     public func audio(_ p: LiveAudio.Packet) {
         lock.withLock {
-            guard sentKeyframe else { return }
-            muxer.audio(pts: pts90(p.pts), TS.adts(p.data.count) + p.data, &ts)
+            // None from before the first frame: it has no place on the stream's clock.
+            guard let start = startPTS, p.pts >= start, queue.admits(video: false, key: false, at: p.pts) else { return }
+            var out: [UInt8] = []
+            muxer.audio(pts: Self.pts90(p.pts, from: start), TS.adts(p.data.count) + p.data, &out)
+            queue.append(out, video: false, at: p.pts)
+        }
+    }
+
+    /// UDP always takes what it is given and SRT drops what is late, so a
+    /// slow network shows as loss rather than a queue: reported as a backlog
+    /// long enough to lower the bitrate.
+    public var backlog: Double { lock.withLock { max(queue.span, losing ? 1.5 : 0) } }
+
+    /// Just connected: a fresh keyframe gets the stream going at once.
+    public func takeKeyframeRequest() -> Bool {
+        lock.withLock {
+            defer { wantKeyframe = false }
+            return wantKeyframe
         }
     }
 
     private func run() {
-        var attempt = 0
-        while !lock.withLock({ stopped }) {
-            onState?(attempt == 0 ? .connecting : .reconnecting("Reconnecting…"))
+        var retry = ReconnectPolicy()
+        report(.connecting)
+        while !isStopped {
+            var liveSince: Date?
             do {
                 let conn = try SRTConnection(url)
-                attempt = 0
-                lock.withLock { ts.removeAll(); sentKeyframe = false; muxer = TS.Muxer() }
-                onState?(.live(kbps: 0))
-                var window = Date(), bytesAt = 0
-                while !lock.withLock({ stopped }) {
-                    let chunk: [UInt8] = lock.withLock {
-                        let n = min(ts.count, SRT.payload * 32)
-                        let n2 = n - n % SRT.payload
-                        let c = Array(ts.prefix(n2 > 0 ? n2 : (ts.count >= SRT.payload ? SRT.payload : 0)))
-                        ts.removeFirst(c.count)
-                        return c
-                    }
-                    var i = 0
-                    while i < chunk.count {
-                        try conn.send(Array(chunk[i..<min(i + SRT.payload, chunk.count)]))
-                        i += SRT.payload
-                    }
-                    try conn.poll()
-                    if Date().timeIntervalSince(window) >= 2 {
-                        onState?(.live(kbps: Int(Double(conn.sentBytes - bytesAt) * 8 / Date().timeIntervalSince(window) / 1000)))
-                        bytesAt = conn.sentBytes
-                        window = Date()
-                    }
-                    if chunk.isEmpty { usleep(3000) }
+                if isStopped { conn.shutdown(); return }
+                liveSince = Date()
+                lock.withLock {
+                    queue.connected()
+                    muxer = TS.Muxer()
+                    wantKeyframe = true
+                    losing = false
                 }
+                report(.live(kbps: 0))
+                try send(over: conn)
                 conn.shutdown()
                 return
             } catch {
-                if lock.withLock({ stopped }) { return }
-                attempt += 1
-                Log.app.error("SRT: \(error.localizedDescription, privacy: .public)")
-                if attempt >= 6 { onState?(.failed(error.localizedDescription)); return }
-                onState?(.reconnecting(error.localizedDescription))
-                Thread.sleep(forTimeInterval: Double(min(attempt * 2, 10)))
+                lock.withLock { queue.disconnected(); losing = false }
+                if isStopped { return }
+                // Servers may quote the stream ID back.
+                let why = redacting([url.passphrase ?? "", url.streamID ?? ""], in: error.localizedDescription)
+                Log.app.error("SRT \(self.url.host, privacy: .public): \(why, privacy: .public)")
+                guard let wait = retry.wait(afterLive: liveSince.map { Date().timeIntervalSince($0) } ?? 0) else {
+                    report(.failed(why))
+                    return
+                }
+                report(.reconnecting(why))
+                let until = Date().addingTimeInterval(wait)
+                while Date() < until, !isStopped { Thread.sleep(forTimeInterval: 0.05) }
             }
+        }
+    }
+
+    /// Sends what is queued until `stop`.
+    private func send(over conn: SRTConnection) throws {
+        var window = Date(), bytesAt = 0
+        while !isStopped {
+            let items = lock.withLock { queue.takeAll() }
+            for item in items {
+                // The tail too, so a frame goes out as soon as it is ready.
+                var i = 0
+                while i < item.value.count {
+                    let end = min(i + SRT.payload, item.value.count)
+                    try conn.send(Array(item.value[i..<end]))
+                    i = end
+                }
+            }
+            try conn.poll()
+            let dt = Date().timeIntervalSince(window)
+            if dt >= 2 {
+                let loss = conn.takeLoss()
+                lock.withLock { losing = loss > 0.02 }
+                report(.live(kbps: Int(Double(conn.sentBytes - bytesAt) * 8 / dt / 1000)))
+                bytesAt = conn.sentBytes
+                window = Date()
+            }
+            if items.isEmpty { usleep(3000) }
         }
     }
 
@@ -361,8 +433,11 @@ public protocol LiveStreamOutput: AnyObject, Sendable {
     func audio(_ p: LiveAudio.Packet)
     /// Seconds of media waiting to be sent: grows when the network can't keep up.
     var backlog: Double { get }
+    /// Whether it needs a keyframe now (it just connected); asking clears it.
+    func takeKeyframeRequest() -> Bool
 }
 
 extension LiveStreamOutput {
     public var backlog: Double { 0 }
+    public func takeKeyframeRequest() -> Bool { false }
 }

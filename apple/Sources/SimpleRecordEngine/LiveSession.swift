@@ -120,7 +120,7 @@ public final class LiveSession: @unchecked Sendable {
             let sb = kind == .microphone ? self.micFilter.process(raw) : raw
             self.levels.update(sb, kind: kind)
             self.recorder?.audio(sb, kind: kind, delay: kind == .microphone ? self.micFilter.latency : 0)
-            if self.liveRunning { self.liveAudioIn(sb, kind: kind) }
+            if self.liveRunning { self.liveAudioIn(sb, kind: kind, delay: kind == .microphone ? self.micFilter.latency : 0) }
         }
     }
 
@@ -274,20 +274,48 @@ public final class LiveSession: @unchecked Sendable {
 
     /// The replay buffer: the last N seconds of what you see, ready to save.
     public let replay = ReplayBuffer(seconds: 30)
-    private var liveTimer: Timer?
+    // Main thread.
+    private var livePointerTimer: Timer?
+    private var livePacer: DispatchSourceTimer?
+    private var liveActivity: NSObjectProtocol?
+    private var liveFPS = 30
     // Render queue.
     private var liveEncoder: LiveEncoder?
     private var livePool: CVPixelBufferPool?
     private var liveBusy = false
     private var liveOn = false
-    public private(set) var liveRunning = false
-    /// Keep the replay buffer filled while live outputs run.
-    public var replayEnabled = false {
-        didSet { if !replayEnabled { replay.clear() } }
-    }
+    private var liveGrid: FrameGrid?
+    private var livePointer: LivePointer?
+    /// After the encoder failed to start: not before this (host seconds).
+    private var liveRetryAt = 0.0
+    private var latencyReadAt = 0.0
+    /// Shared by the main thread and the render, audio and encoder queues.
     private let outputLock = NSLock()
     private var streams: [LiveStreamOutput] = []
     private var liveAudio: LiveAudio?
+    private var liveRunningNow = false
+    private var replayEnabledNow = false
+    /// System audio is heard this long after it's captured.
+    private var systemAudioLatency = 0.0
+
+    /// The pointer as the main thread last saw it, for the live frames.
+    private struct LivePointer {
+        var pose: CursorOverlay.Pose
+        var images: [CursorImage]
+        var pointsWide: Double
+        var textures: CursorTextures
+    }
+
+    public var liveRunning: Bool { outputLock.withLock { liveRunningNow } }
+
+    /// Keep the replay buffer filled while live outputs run.
+    public var replayEnabled: Bool {
+        get { outputLock.withLock { replayEnabledNow } }
+        set {
+            outputLock.withLock { replayEnabledNow = newValue }
+            replay.clear()
+        }
+    }
 
     /// An output for `url` (rtmp://, rtmps:// or srt://).
     static func output(url: String, key: String) throws -> LiveStreamOutput {
@@ -311,10 +339,14 @@ public final class LiveSession: @unchecked Sendable {
                             onState: @escaping @Sendable (Int, RTMPOutput.State) -> Void) throws {
         guard !destinations.isEmpty else { throw EngineError("No stream destination") }
         let outs = try destinations.map { try Self.output(url: $0.url, key: $0.key) }
-        let audio = try LiveAudio(bitrate: audioBitrate)
-        audio.onPacket = { p in for o in outs { o.audio(p) } }
+        try prepareLiveAudio(bitrate: audioBitrate)
         for (i, o) in outs.enumerated() { o.onState = { onState(i, $0) } }
-        outputLock.withLock { streams = outs; liveAudio = audio }
+        let before = outputLock.withLock { () -> [LiveStreamOutput] in
+            let s = streams
+            streams = outs
+            return s
+        }
+        for o in before { o.stop() }
         for o in outs { o.start() }
         startLive()
     }
@@ -330,7 +362,6 @@ public final class LiveSession: @unchecked Sendable {
         let outs = outputLock.withLock { () -> [LiveStreamOutput] in
             let s = streams
             streams = []
-            liveAudio = nil
             return s
         }
         for o in outs { o.stop() }
@@ -344,17 +375,46 @@ public final class LiveSession: @unchecked Sendable {
     private var liveBitrateCopy = 0
 
     private func liveVideo(_ sb: CMSampleBuffer) {
-        if replayEnabled { replay.video(sb) }
-        for o in outputLock.withLock({ streams }) { o.video(sb) }
+        let (outs, keep) = outputLock.withLock { (streams, replayEnabledNow) }
+        if keep { replay.video(sb) }
+        for o in outs { o.video(sb) }
     }
 
-    private func liveAudioIn(_ sb: CMSampleBuffer, kind: ScreenCapture.AudioKind) {
-        if replayEnabled { replay.audio(sb, kind: kind) }
-        outputLock.withLock { liveAudio }?.add(sb, kind: kind)
+    private func liveSound(_ p: LiveAudio.Packet) {
+        let (outs, keep) = outputLock.withLock { (streams, replayEnabledNow) }
+        if keep { replay.audio(p) }
+        for o in outs { o.audio(p) }
     }
 
-    /// Starts composing the output at `fps` and encoding it for the replay
-    /// buffer (and streams).
+    /// Captured audio for the live mix, moved to when it was heard, as the
+    /// recorder does. `delay`: how late `sb` already is (the mic filters).
+    private func liveAudioIn(_ sb: CMSampleBuffer, kind: ScreenCapture.AudioKind, delay: Double) {
+        let (audio, latency) = outputLock.withLock { (liveAudio, systemAudioLatency) }
+        audio?.add(sb, kind: kind, shift: kind == .system ? latency : -delay)
+    }
+
+    /// The live mix, made when first needed; `bitrate` (nil: as it is)
+    /// changes its encode.
+    private func prepareLiveAudio(bitrate: Int?) throws {
+        if let audio = outputLock.withLock({ liveAudio }) {
+            if let bitrate { audio.setBitrate(bitrate) }
+            return
+        }
+        let audio = try LiveAudio(bitrate: bitrate ?? 160_000)
+        audio.onPacket = { [weak self] p in self?.liveSound(p) }
+        outputLock.withLock { liveAudio = audio }
+    }
+
+    /// Follows the output device: switching to Bluetooth headphones changes
+    /// how late system audio is heard. Off the render queue, as the audio
+    /// system can take its time to answer.
+    private func readOutputLatency() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self, let seconds = OutputLatency.seconds() else { return }
+            self.outputLock.withLock { self.systemAudioLatency = min(seconds, 0.5) }
+        }
+    }
+
     // Render queue: the encode's settings; a change restarts it.
     private var liveBitrate = 6_000_000
     private var liveLongSide = 1920
@@ -366,10 +426,14 @@ public final class LiveSession: @unchecked Sendable {
 
     /// Changes the live encode (restarts it at the next frame if running).
     @MainActor
-    public func setLiveEncode(bitrate: Int, longSide: Int, keyframeSeconds: Double, autoBitrate: Bool = false) {
+    public func setLiveEncode(bitrate: Int, longSide: Int, keyframeSeconds: Double, autoBitrate: Bool = false, fps: Int = 30) {
         renderQueue.async { [self] in
             liveBitrate = bitrate; liveLongSide = longSide; liveKeyframe = keyframeSeconds; liveAuto = autoBitrate
         }
+        let fps = fps.clamped(10, 60)
+        guard fps != liveFPS else { return }
+        liveFPS = fps
+        if livePacer != nil { pace() }
     }
 
     /// Every two seconds: a backlog over a second lowers the bitrate by a
@@ -395,64 +459,126 @@ public final class LiveSession: @unchecked Sendable {
         outputLock.withLock { liveBitrateCopy = encoder.current }
     }
 
+    /// Starts composing the output and encoding it for the replay buffer
+    /// (and streams).
     @MainActor
-    public func startLive(fps: Int = 30, bitrate: Int = 8_000_000) {
-        guard liveTimer == nil else { return }
-        liveRunning = true
-        renderQueue.async { [self] in liveOn = true }
+    public func startLive() {
+        guard livePacer == nil else { return }
+        do {
+            try prepareLiveAudio(bitrate: nil)
+        } catch {
+            Log.app.error("Live audio: \(error.localizedDescription, privacy: .public)")
+        }
+        readOutputLatency()
+        outputLock.withLock { liveRunningNow = true }
+        // Without this a stream slows down once the app is in the background.
+        liveActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
+                                                             reason: "Live output")
+        renderQueue.async { [self] in
+            liveOn = true
+            liveRetryAt = 0
+        }
+        pace()
+    }
+
+    /// Runs the live frames at `liveFPS`. The render queue keeps the pace,
+    /// so a busy main thread holds up the pointer at most, never the stream.
+    @MainActor
+    private func pace() {
+        livePointerTimer?.invalidate()
+        livePacer?.cancel()
+        let fps = liveFPS
+        readLivePointer()
         let t = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.liveTick(fps: fps, bitrate: bitrate) }
+            MainActor.assumeIsolated { self?.readLivePointer() }
         }
         RunLoop.main.add(t, forMode: .common)
-        liveTimer = t
+        livePointerTimer = t
+        let p = DispatchSource.makeTimerSource(flags: .strict, queue: renderQueue)
+        p.schedule(deadline: .now(), repeating: 1.0 / Double(fps), leeway: .milliseconds(1))
+        p.setEventHandler { @Sendable [weak self] in self?.liveTick(fps: fps) }
+        p.resume()
+        livePacer = p
+    }
+
+    @MainActor
+    private func readLivePointer() {
+        let area = screen.captureArea
+        let now = LivePointer(pose: cursor.peek(area: area), images: cursor.images, pointsWide: area.width,
+                              textures: cursor.textures)
+        renderQueue.async { [self] in livePointer = now }
     }
 
     @MainActor
     public func stopLive() {
-        liveTimer?.invalidate()
-        liveTimer = nil
-        liveRunning = false
+        livePointerTimer?.invalidate()
+        livePointerTimer = nil
+        livePacer?.cancel()
+        livePacer = nil
+        if let a = liveActivity { ProcessInfo.processInfo.endActivity(a) }
+        liveActivity = nil
+        outputLock.withLock {
+            liveRunningNow = false
+            liveAudio = nil
+        }
         renderQueue.async { [self] in
             liveOn = false
             liveEncoder?.stop()
             liveEncoder = nil
             livePool = nil
+            liveGrid = nil
+            livePointer = nil
             replay.clear()
         }
     }
 
-    @MainActor
-    private func liveTick(fps: Int, bitrate: Int) {
-        let area = screen.captureArea
-        let pose = cursor.peek(area: area)
-        let images = cursor.images
-        let textures = cursor.textures
-        renderQueue.async { [self] in
-            guard liveOn, !liveBusy else { return }
-            // The frame's shape at the chosen size (never larger than composed).
-            let scale = min(1, Double(liveLongSide) / max(size.w, size.h))
-            let w = Int((size.w * scale).rounded()) & ~1, h = Int((size.h * scale).rounded()) & ~1
-            // A new frame shape or settings: start the encode again.
-            if liveEncoder.map({ $0.width != w || $0.height != h || $0.bitrate != liveBitrate || $0.keyframe != liveKeyframe }) ?? true {
-                liveEncoder?.stop()
-                replay.clear()
-                liveEncoder = try? LiveEncoder(width: w, height: h, fps: fps, bitrate: liveBitrate, keyframeSeconds: liveKeyframe)
-                liveEncoder?.onSample = { [weak self] sb in self?.liveVideo(sb) }
-                livePool = metal.makePool(width: w, height: h)
+    /// Composes and encodes one live frame (render queue).
+    private func liveTick(fps: Int) {
+        guard liveOn else { return }
+        let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        if now - latencyReadAt >= 1 {
+            latencyReadAt = now
+            readOutputLatency()
+        }
+        let (outs, audio) = outputLock.withLock { (streams, liveAudio) }
+        audio?.advance(to: now)
+        // The GPU is still at the last frame: this one's place is filled later.
+        guard !liveBusy, let pointer = livePointer else { return }
+        // The frame's shape at the chosen size (never larger than composed).
+        let scale = min(1, Double(liveLongSide) / max(size.w, size.h))
+        let w = Int((size.w * scale).rounded()) & ~1, h = Int((size.h * scale).rounded()) & ~1
+        // A new frame shape or settings, or a failed encoder: start the encode again.
+        if liveEncoder.map({ $0.width != w || $0.height != h || $0.fps != fps || $0.bitrate != liveBitrate
+                || $0.keyframe != liveKeyframe || $0.failed }) ?? true {
+            guard now >= liveRetryAt else { return }
+            liveRetryAt = now + 1
+            liveEncoder?.stop()
+            liveEncoder = nil
+            replay.clear()
+            do {
+                liveEncoder = try LiveEncoder(width: w, height: h, fps: fps, bitrate: liveBitrate, keyframeSeconds: liveKeyframe,
+                                              onSample: { [weak self] sb in self?.liveVideo(sb) })
+            } catch {
+                Log.app.error("Live encoder: \(error.localizedDescription, privacy: .public)")
             }
-            guard let encoder = liveEncoder, let pool = livePool else { return }
-            adaptBitrate(encoder, fps: fps)
-            var out: CVPixelBuffer?
-            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out)
-            guard let out else { return }
-            let (snap, frame) = composeNow(pose: pose, images: images, pointsWide: area.width, textures: textures)
-            let when = CMClockGetTime(CMClockGetHostTimeClock())
-            liveBusy = true
-            let job = Unchecked(out)
-            compositor.render(snap, textures: frame, into: out) { [weak self] in
-                encoder.encode(job.value, at: when)
-                self?.renderQueue.async { self?.liveBusy = false }
-            }
+            livePool = metal.makePool(width: w, height: h)
+        }
+        guard let encoder = liveEncoder, let pool = livePool else { return }
+        // Every output is asked, as asking clears its request.
+        if outs.filter({ $0.takeKeyframeRequest() }).count > 0 { encoder.forceKeyframe() }
+        adaptBitrate(encoder, fps: fps)
+        var made: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
+        guard let out = made else { return }
+        if liveGrid?.fps != fps { liveGrid = FrameGrid(fps: fps, after: liveGrid?.last) }
+        guard let place = liveGrid?.step(at: now) else { return }
+        let (snap, frame) = composeNow(pose: pointer.pose, images: pointer.images, pointsWide: pointer.pointsWide,
+                                       textures: pointer.textures)
+        liveBusy = true
+        let job = Unchecked(out)
+        compositor.render(snap, textures: frame, into: out) { [weak self] in
+            encoder.encode(job.value, at: place.time, missed: place.missed)
+            self?.renderQueue.async { self?.liveBusy = false }
         }
     }
 

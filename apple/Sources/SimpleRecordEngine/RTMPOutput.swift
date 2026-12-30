@@ -16,19 +16,26 @@ public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
         case stopped
     }
 
-    private struct Tag { var type: UInt8; var ts: UInt32; var body: [UInt8]; var key: Bool }
+    private struct Tag {
+        var type: UInt8
+        var ts: UInt32
+        var body: [UInt8]
+        /// On keyframes: the decoder configuration and frame size, sent
+        /// ahead of the first one and whenever they change.
+        var config: Config?
+    }
+    private struct Config: Equatable { var record: [UInt8]; var width: Int; var height: Int }
 
     private let url: RTMPURL
     private let key: String
     private let lock = NSLock()
-    private var queue: [Tag] = []
+    private var queue = StreamQueue<Tag>(dropsAudio: false)
     private var wake: CheckedContinuation<Void, Never>?
     private var stopped = false
+    private var wantKeyframe = false
     private var task: Task<Void, Never>?
-    // Media state (fed from encoder threads, under the lock).
-    private var avcC: [UInt8]?
+    /// Host time of the first frame: 0 on the stream's clock.
     private var startPTS: Double?
-    private var needKeyframe = true
     /// The state, on any thread.
     public var onState: ((State) -> Void)?
 
@@ -42,14 +49,21 @@ public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
         task = Task.detached { [self] in await run() }
     }
 
+    /// Ends the stream: the server is told in the background.
     public func stop() {
         lock.lock()
+        let was = stopped
         stopped = true
         let w = wake; wake = nil
         lock.unlock()
         w?.resume()
         task?.cancel()
-        onState?(.stopped)
+        if !was { onState?(.stopped) }
+    }
+
+    /// Reports a state, unless `stop` already reported the last one.
+    private func report(_ s: State) {
+        if !isStopped { onState?(s) }
     }
 
     // MARK: Feeding
@@ -57,44 +71,41 @@ public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
     public func video(_ sb: CMSampleBuffer) {
         guard let data = sb.dataBuffer, let fmt = sb.formatDescription else { return }
         let key = sb.isKeyframe
+        let pts = sb.presentationTimeStamp.seconds
+        guard pts.isFinite, lock.withLock({ queue.admits(video: true, key: key, at: pts) }) else { return }
         var bytes = [UInt8](repeating: 0, count: CMBlockBufferGetDataLength(data))
         CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: bytes.count, destination: &bytes)
-        let pts = sb.presentationTimeStamp.seconds
-        lock.lock()
-        if avcC == nil, let record = Self.avcC(fmt) { avcC = record }
-        if startPTS == nil { startPTS = pts }
-        let ts = UInt32(max(0, (pts - (startPTS ?? pts)) * 1000))
-        lock.unlock()
-        push(Tag(type: 9, ts: ts, body: FLV.video(key: key, data: bytes), key: key))
+        var config: Config?
+        if key, let record = Self.avcC(fmt) {
+            let size = CMVideoFormatDescriptionGetDimensions(fmt)
+            config = Config(record: record, width: Int(size.width), height: Int(size.height))
+        }
+        push(type: 9, body: FLV.video(key: key, data: bytes), at: pts, config: config)
     }
 
     public func audio(_ p: LiveAudio.Packet) {
-        lock.lock()
-        guard let start = startPTS else { lock.unlock(); return }
-        let ts = UInt32(max(0, (p.pts - start) * 1000))
-        lock.unlock()
-        push(Tag(type: 8, ts: ts, body: FLV.audio(p.data), key: false))
+        // None from before the first frame: it has no place on the stream's clock.
+        guard lock.withLock({ startPTS.map { p.pts >= $0 } ?? false && queue.admits(video: false, key: false, at: p.pts) }) else { return }
+        push(type: 8, body: FLV.audio(p.data), at: p.pts, config: nil)
     }
 
-    public var backlog: Double {
+    public var backlog: Double { lock.withLock { queue.span } }
+
+    /// Just connected: a fresh keyframe gets the stream going at once.
+    public func takeKeyframeRequest() -> Bool {
         lock.withLock {
-            guard let first = queue.first, let last = queue.last, last.ts > first.ts else { return 0 }
-            return Double(last.ts - first.ts) / 1000
+            defer { wantKeyframe = false }
+            return wantKeyframe
         }
     }
 
-    private func push(_ t: Tag) {
+    private func push(type: UInt8, body: [UInt8], at pts: Double, config: Config?) {
         lock.lock()
-        // More than three seconds queued: the network isn't keeping up.
-        if let first = queue.first, t.ts > first.ts + 3000 {
-            queue.removeAll { $0.type == 9 }
-            needKeyframe = true
-        }
-        if t.type == 9 && needKeyframe {
-            guard t.key else { lock.unlock(); return }
-            needKeyframe = false
-        }
-        queue.append(t)
+        let start = startPTS ?? pts
+        startPTS = start
+        // 32 bits of milliseconds: wraps after 49 days, as RTMP has it.
+        let ts = UInt32(truncatingIfNeeded: Int64(max(0, (pts - start) * 1000).rounded()))
+        queue.append(Tag(type: type, ts: ts, body: body, config: config), video: type == 9, at: pts)
         let w = wake; wake = nil
         lock.unlock()
         w?.resume()
@@ -105,7 +116,7 @@ public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
             enum Step { case stop, tag(Tag), wait }
             let step: Step = lock.withLock {
                 if stopped { return .stop }
-                if !queue.isEmpty { return .tag(queue.removeFirst()) }
+                if let item = queue.next() { return .tag(item.value) }
                 return .wait
             }
             switch step {
@@ -115,7 +126,7 @@ public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
             }
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
                 lock.lock()
-                if stopped || !queue.isEmpty { lock.unlock(); c.resume(); return }
+                if stopped || !queue.items.isEmpty { lock.unlock(); c.resume(); return }
                 wake = c
                 lock.unlock()
             }
@@ -125,24 +136,31 @@ public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
     // MARK: Connection
 
     private func run() async {
-        var attempt = 0
+        var retry = ReconnectPolicy()
+        report(.connecting)
         while !isStopped {
-            onState?(attempt == 0 ? .connecting : .reconnecting("Reconnecting…"))
+            var liveSince: Date?
             do {
                 let conn = try await Connection.open(url)
                 defer { conn.close() }
                 try await handshake(conn)
                 let sid = try await publish(conn)
-                attempt = 0
-                lock.withLock { needKeyframe = true; queue.removeAll() }
+                conn.published()
+                liveSince = Date()
+                lock.withLock { queue.connected(); wantKeyframe = true }
                 try await stream(conn, sid: sid)
             } catch {
+                lock.withLock { queue.disconnected() }
                 if isStopped { break }
-                attempt += 1
-                Log.app.error("RTMP: \(error.localizedDescription, privacy: .public)")
-                if attempt >= 6 { onState?(.failed(error.localizedDescription)); return }
-                onState?(.reconnecting(error.localizedDescription))
-                try? await Task.sleep(nanoseconds: UInt64(min(attempt * 2, 10)) * 1_000_000_000)
+                // Servers may quote the key back.
+                let why = redacting([key], in: error.localizedDescription)
+                Log.app.error("RTMP \(self.url.host, privacy: .public): \(why, privacy: .public)")
+                guard let wait = retry.wait(afterLive: liveSince.map { Date().timeIntervalSince($0) } ?? 0) else {
+                    report(.failed(why))
+                    return
+                }
+                report(.reconnecting(why))
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             }
         }
     }
@@ -178,7 +196,9 @@ public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
                 guard m.type == 20 else { continue }
                 let v = AMF.all(m.payload)
                 let name = v.first?.string ?? ""
-                if name == "_error" || (name == "onStatus" && AMF.status(v)?["level"]?.string == "error") {
+                // releaseStream and FCPublish (2 and 3) are optional: some servers don't know them.
+                let optional = v.count > 1 && (v[1] == .number(2) || v[1] == .number(3))
+                if (name == "_error" && !optional) || (name == "onStatus" && AMF.status(v)?["level"]?.string == "error") {
                     throw EngineError("\(what) refused: \(AMF.statusText(v))")
                 }
                 if pred(v) { return v }
@@ -207,7 +227,7 @@ public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
         try await command(c, sid: 0, [.string("createStream"), .number(4), .null])
         let r = try await wait(c, for: "createStream") { $0.first?.string == "_result" && $0.count > 1 && $0[1] == .number(4) }
         var sid: UInt32 = 1
-        if r.count > 3, case .number(let n) = r[3] { sid = UInt32(n) }
+        if r.count > 3, case .number(let n) = r[3] { sid = UInt32(exactly: n) ?? 1 }
         try await command(c, sid: sid, [.string("publish"), .number(5), .null, .string(key), .string("live")])
         _ = try await wait(c, for: "publish") {
             $0.first?.string == "onStatus" && (AMF.status($0)?["code"]?.string?.contains("Publish.Start") ?? false)
@@ -216,36 +236,58 @@ public final class RTMPOutput: LiveStreamOutput, @unchecked Sendable {
     }
 
     private func stream(_ c: Connection, sid: UInt32) async throws {
-        var sentHeaders = false
+        var sent: Config?
         var bytes = 0
         var window = Date()
-        onState?(.live(kbps: 0))
-        // Answer pings while streaming.
-        let pinger = Task { [self] in
-            while !Task.isCancelled {
-                guard let msgs = try? await c.messages() else { return }
-                for m in msgs { try? await answerPing(c, m) }
+        report(.live(kbps: 0))
+        // Answers pings, and ends the connection when the server does or
+        // reports an error.
+        let reader = Task { [self] in
+            do {
+                while !Task.isCancelled {
+                    for m in try await c.messages() {
+                        try await answerPing(c, m)
+                        guard m.type == 20 else { continue }
+                        let v = AMF.all(m.payload)
+                        if AMF.status(v)?["level"]?.string == "error" {
+                            throw EngineError("The server ended the stream: \(AMF.statusText(v))")
+                        }
+                    }
+                }
+            } catch {
+                c.fail(error)
             }
         }
-        defer { pinger.cancel() }
+        defer { reader.cancel() }
         while let t = await next() {
-            if !sentHeaders {
-                // Wait for the first keyframe's parameter sets.
-                let record = lock.withLock { avcC }
-                guard let record, t.type == 9, t.key else { continue }
-                try await send(c, csid: RTMPChunk.video, type: 9, sid: sid, ts: 0, FLV.videoHeader(avcC: record))
-                try await send(c, csid: RTMPChunk.audio, type: 8, sid: sid, ts: 0, FLV.audioHeader())
-                sentHeaders = true
+            if let config = t.config, config != sent {
+                try await send(c, csid: RTMPChunk.audio, type: 18, sid: sid, ts: t.ts, Self.metadata(config))
+                try await send(c, csid: RTMPChunk.video, type: 9, sid: sid, ts: t.ts, FLV.videoHeader(avcC: config.record))
+                if sent == nil { try await send(c, csid: RTMPChunk.audio, type: 8, sid: sid, ts: t.ts, FLV.audioHeader()) }
+                sent = config
             }
+            // Nothing plays without the parameter sets.
+            guard sent != nil else { continue }
             try await send(c, csid: t.type == 9 ? RTMPChunk.video : RTMPChunk.audio, type: t.type, sid: sid, ts: t.ts, t.body)
             bytes += t.body.count
             let dt = Date().timeIntervalSince(window)
             if dt >= 2 {
-                onState?(.live(kbps: Int(Double(bytes) * 8 / dt / 1000)))
+                report(.live(kbps: Int(Double(bytes) * 8 / dt / 1000)))
                 bytes = 0
                 window = Date()
             }
         }
+        // Stopped: tell the server, so it doesn't wait for us to come back.
+        try? await command(c, sid: 0, [.string("FCUnpublish"), .number(6), .null, .string(key)])
+        try? await command(c, sid: 0, [.string("deleteStream"), .number(7), .null, .number(Double(sid))])
+    }
+
+    private static func metadata(_ c: Config) -> [UInt8] {
+        AMF.command([.string("@setDataFrame"), .string("onMetaData"), .ecma([
+            ("width", .number(Double(c.width))), ("height", .number(Double(c.height))),
+            ("videocodecid", .number(7)), ("audiocodecid", .number(10)),
+            ("audiosamplerate", .number(48000)), ("stereo", .bool(true)), ("encoder", .string("SimpleRecord")),
+        ])])
     }
 
     /// The `avcC` decoder configuration record of an H.264 format.
@@ -262,13 +304,65 @@ private final class Connection: @unchecked Sendable {
     private var reader = RTMPChunkReader()
     private var pending: [UInt8] = []
 
+    /// Longest a connection may take to publish, and a send to be taken.
+    private static let openTime = 25.0, sendTime = 10.0
+    private let lock = NSLock()
+    /// Why the connection was ended from this side.
+    private var reason: Error?
+    private var openBy: DispatchTime?
+    private var sending = 0
+    private var sendBy: DispatchTime?
+    private var watchdog: DispatchSourceTimer?
+
     private init(_ c: NWConnection) { conn = c }
+
+    /// Ends the connection if the server stops answering or taking data: a
+    /// network that goes silent reports nothing for minutes.
+    private func watch(on queue: DispatchQueue) {
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 1, repeating: 1.0)
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            let now = DispatchTime.now()
+            let late = self.lock.withLock { (self.openBy.map { now > $0 } ?? false) || (self.sendBy.map { now > $0 } ?? false) }
+            if late { self.fail(EngineError("The server stopped answering")) }
+        }
+        lock.withLock {
+            openBy = DispatchTime.now() + Self.openTime
+            watchdog = t
+        }
+        t.resume()
+    }
+
+    /// Published: from here only sends are timed.
+    func published() { lock.withLock { openBy = nil } }
+
+    /// Ends the connection; what waits on it throws `error`.
+    func fail(_ error: Error) {
+        lock.withLock { if reason == nil { reason = error } }
+        close()
+    }
+
+    private func why(_ error: Error) -> Error { lock.withLock { reason } ?? error }
 
     static func open(_ u: RTMPURL) async throws -> Connection {
         let params: NWParameters = u.tls ? .tls : .tcp
         if let tcp = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options { tcp.noDelay = true }
         let c = NWConnection(host: NWEndpoint.Host(u.host), port: NWEndpoint.Port(rawValue: u.port)!, using: params)
         let me = Connection(c)
+        let queue = DispatchQueue(label: "rtmp.net")
+        do {
+            try await me.connect(on: queue, host: u.host)
+        } catch {
+            me.close()
+            throw error
+        }
+        me.watch(on: queue)
+        return me
+    }
+
+    private func connect(on queue: DispatchQueue, host: String) async throws {
+        let c = conn
         try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
             let once = OnceFlag()
             c.stateUpdateHandler = { state in
@@ -279,30 +373,44 @@ private final class Connection: @unchecked Sendable {
                 default: break
                 }
             }
-            c.start(queue: DispatchQueue(label: "rtmp.net"))
+            c.start(queue: queue)
             DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
-                once.run { k.resume(throwing: EngineError("Can't connect to \(u.host)")) }
+                once.run { k.resume(throwing: EngineError("Can't connect to \(host)")) }
             }
         }
-        return me
+        c.stateUpdateHandler = nil
     }
 
-    func close() { conn.cancel() }
+    func close() {
+        lock.withLock {
+            watchdog?.cancel()
+            watchdog = nil
+        }
+        conn.cancel()
+    }
 
     func send(_ bytes: [UInt8]) async throws {
+        lock.withLock {
+            sending += 1
+            if sendBy == nil { sendBy = DispatchTime.now() + Self.sendTime }
+        }
         try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
-            conn.send(content: Data(bytes), completion: .contentProcessed { e in
-                if let e { k.resume(throwing: e) } else { k.resume() }
+            conn.send(content: Data(bytes), completion: .contentProcessed { [self] e in
+                lock.withLock {
+                    sending -= 1
+                    sendBy = sending > 0 ? DispatchTime.now() + Self.sendTime : nil
+                }
+                if let e { k.resume(throwing: why(e)) } else { k.resume() }
             })
         }
     }
 
     private func receive() async throws -> [UInt8] {
         try await withCheckedThrowingContinuation { (k: CheckedContinuation<[UInt8], Error>) in
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, e in
-                if let e { k.resume(throwing: e); return }
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, done, e in
+                if let e { k.resume(throwing: why(e)); return }
                 if let data, !data.isEmpty { k.resume(returning: [UInt8](data)); return }
-                k.resume(throwing: EngineError(done ? "The server closed the connection" : "No data"))
+                k.resume(throwing: why(EngineError(done ? "The server closed the connection" : "No data")))
             }
         }
     }
