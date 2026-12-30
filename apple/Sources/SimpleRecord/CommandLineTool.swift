@@ -80,7 +80,10 @@ enum CommandLineTool {
                 return 2
             }
             let key = readLine(strippingNewline: true) ?? ""
-            Keychain.set(key, for: url)
+            guard Keychain.set(key, for: url) else {
+                FileHandle.standardError.write(Data("Couldn't save the key in the keychain\n".utf8))
+                return 1
+            }
             print(key.isEmpty ? "Removed the key for \(url)" : "Saved the key for \(url) in the keychain")
             return 0
         default:
@@ -154,7 +157,7 @@ enum CommandLineTool {
         let center = DistributedNotificationCenter.default()
         let token = center.addObserver(forName: replyName, object: nil, queue: .main) { n in box.value = n.object as? String }
         center.postNotificationName(commandName, object: message, userInfo: nil, deliverImmediately: true)
-        let deadline = Date().addingTimeInterval(cmd == "stop" ? 60 : 5)
+        let deadline = Date().addingTimeInterval(cmd == "stop" ? 60 : cmd == "record" || cmd == "toggle" ? 20 : 5)
         while box.value == nil, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         center.removeObserver(token)
         guard let answer = box.value else {
@@ -225,21 +228,18 @@ extension AppModel {
         guard let cmd = parts.first else { return }
         switch cmd {
         case "record", "toggle":
-            if cmd == "toggle" && status.recording { handle(command: "stop"); return }
-            guard !status.recording else { reply("error: already recording"); return }
-            start()
-            guard session.status.recording else { reply("error: \(error ?? "couldn't start")"); return }
-            if parts.count > 1, let secs = Double(parts[1]), secs > 0 {
-                Task {
-                    try? await Task.sleep(for: .seconds(secs))
-                    if self.status.recording { self.stop() }
-                }
+            if cmd == "toggle" && session.status.recording { handle(command: "stop"); return }
+            guard !session.status.recording else { reply("error: already recording"); return }
+            // The screen or camera may need a few seconds first.
+            Task {
+                guard await startWhenReady() else { reply("error: \(error ?? "couldn't start")"); return }
+                guard parts.count > 1, let secs = Double(parts[1]), secs > 0 else { reply("Recording"); return }
                 reply("Recording for \(Int(secs)) s")
-            } else {
-                reply("Recording")
+                try? await Task.sleep(for: .seconds(secs))
+                if session.status.recording { stop() }
             }
         case "stop":
-            guard status.recording else { reply("error: not recording"); return }
+            guard session.status.recording || finishing else { reply("error: not recording"); return }
             Task {
                 if let files = await finishRecording(open: false) { reply(files.folder.path) } else { reply("error: \(error ?? "couldn't stop")") }
             }

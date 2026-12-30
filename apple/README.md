@@ -13,6 +13,7 @@ Needs macOS 15 and Xcode 16 or later.
 cd apple
 swift build              # debug build
 swift test               # layouts, springs, smart zoom
+scripts/selftest.sh      # records, edits and exports made-up media, checks the sync (needs ffmpeg)
 scripts/bundle.sh        # release build -> dist/SimpleRecord.app (bundle ID com.heyfabrika.rec.native)
 open dist/SimpleRecord.app
 ```

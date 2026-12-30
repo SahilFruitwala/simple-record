@@ -16,7 +16,28 @@ on:
       - ".github/workflows/native.yml"
   workflow_dispatch:
 
+# A newer push replaces a run that is still going or waiting for a Mac.
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  # Apple silicon runners are scarce; the Intel ones are a pool of their own,
+  # so compile errors and unit test failures show up without waiting for them.
+  intel:
+    name: Compile and unit tests (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apple
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: swift --version && swift build --build-tests
+      - name: Tests
+        run: swift test
+
   native:
     name: Native app (Swift) build and tests (macOS)
     runs-on: macos-15

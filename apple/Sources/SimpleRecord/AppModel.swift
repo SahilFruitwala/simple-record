@@ -23,6 +23,7 @@ final class AppModel {
             if settings.hotkeys != oldValue.hotkeys { applyHotkeys() }
             if settings.micFilters != oldValue.micFilters { applyMic() }
             if settings.recordingControls != oldValue.recordingControls { updateControls() }
+            if settings.fps != oldValue.fps { applyLiveEncode() }
             if sourcesChanged(from: oldValue) {
                 if !isBusyRecording {
                     Task { await restartSources() }
@@ -193,6 +194,8 @@ final class AppModel {
     @ObservationIgnored private var finishTask: Task<ProjectFiles?, Never>?
     /// Where the running recording is saved.
     @ObservationIgnored private var recordingFolder: URL?
+    /// The recording's problem the user was last told about.
+    @ObservationIgnored private var toldProblem: String?
     /// Paused by switching users, not by the user.
     @ObservationIgnored private var pausedBySwitch = false
 
@@ -321,6 +324,7 @@ final class AppModel {
         showWelcome = !screenAccess || !UserDefaults.standard.bool(forKey: "welcomed")
         Log.app.info("Launched; screen recording allowed: \(self.screenAccess)")
         noteLaunch()
+        Task { await findUnfinished() }
         listenForCommands()
         let args = CommandLine.arguments
         if args.contains("--settings") {
@@ -360,6 +364,64 @@ final class AppModel {
         crashedLastTime = !quitCleanly || (lastLaunch.flatMap { Doctor.lastCrashReport(since: $0) } != nil)
         d.set(Date(), forKey: "lastLaunch")
         d.set(false, forKey: "quitCleanly")
+    }
+
+    // MARK: Recordings that were cut off
+
+    /// Recordings a crash or power loss cut off, to offer recovering.
+    private(set) var unfinished: [ProjectFiles] = []
+    private(set) var recovering = false
+    private static let leftKey = "unfinishedLeft"
+
+    /// Looks in the output folder, without those the user left as they are.
+    private func findUnfinished() async {
+        let folder = outputFolder
+        let found = await Task.detached { ProjectFiles.unfinished(in: folder) }.value
+        let left = Set(UserDefaults.standard.stringArray(forKey: Self.leftKey) ?? [])
+        unfinished = found.filter { !left.contains($0.folder.path) }
+    }
+
+    /// Makes projects of the recordings that were cut off and opens the
+    /// newest one.
+    func recoverUnfinished() {
+        guard !recovering else { return }
+        recovering = true
+        Task {
+            var newest: ProjectFiles?
+            var failed: [ProjectFiles] = []
+            var why = ""
+            for files in unfinished {
+                do {
+                    _ = try await RecordingRecovery.recover(files)
+                    noteRecent(files.folder)
+                    newest = files
+                } catch {
+                    failed.append(files)
+                    why = error.localizedDescription
+                }
+            }
+            leave(failed)
+            unfinished = []
+            recovering = false
+            if let first = failed.first {
+                let what = failed.count == 1 ? "“\(first.folder.lastPathComponent)”" : "\(failed.count) recordings"
+                error = "Couldn't recover \(what): \(why)"
+            }
+            if let newest { openProject?(newest.folder) }
+        }
+    }
+
+    /// Not now: the files stay, and opening one still recovers it.
+    func leaveUnfinished() {
+        leave(unfinished)
+        unfinished = []
+    }
+
+    private func leave(_ files: [ProjectFiles]) {
+        guard !files.isEmpty else { return }
+        let old = (UserDefaults.standard.stringArray(forKey: Self.leftKey) ?? [])
+            .filter { FileManager.default.fileExists(atPath: $0) }
+        UserDefaults.standard.set(old + files.map(\.folder.path), forKey: Self.leftKey)
     }
 
     /// Called as the app quits normally.
@@ -728,6 +790,7 @@ final class AppModel {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.refreshStatus()
+                self.checkRecording()
                 self.stayAwake()
                 self.checkWindow()
                 self.tick += 1
@@ -745,6 +808,22 @@ final class AppModel {
         if s != status { status = s }
         if changed { updateControls() }
     }
+
+    /// Tells what goes wrong while recording, and ends the recording when
+    /// its screen can't be saved any more.
+    private func checkRecording() {
+        guard session.status.recording, !finishing, let problem = session.recordingProblem else { return }
+        if session.recordingFailed {
+            toldProblem = problem
+            Task { await finishRecording(open: true, because: problem) }
+        } else if problem != toldProblem {
+            toldProblem = problem
+            error = Self.sentence(problem) + " The recording goes on."
+        }
+    }
+
+    /// `s` ending in one full stop, as macOS's own messages do.
+    private static func sentence(_ s: String) -> String { s.hasSuffix(".") ? s : s + "." }
 
     // MARK: Camera bubble
 
@@ -851,6 +930,7 @@ final class AppModel {
             recordingFolder = files.folder
             pausedBySwitch = false
             lostCamera = nil
+            toldProblem = nil
             error = nil
             // Better said now than found out in the editor.
             if settings.microphone && micMuted {
@@ -925,7 +1005,11 @@ final class AppModel {
             let done = try await session.stopRecording(settings)
             noteRecent(done.folder)
             files = done
-            if let why { error = "\(why). The recording was saved up to there." }
+            if let why {
+                error = Self.sentence(why) + " The recording was saved up to there."
+            } else if let problem = session.recordingProblem, problem != toldProblem {
+                error = problem // found out while finishing the files
+            }
         } catch {
             let place = recordingFolder.map { " What was recorded may still be in “\($0.lastPathComponent)”." } ?? ""
             self.error = (why.map { "\($0). " } ?? "") + "Couldn't finish the recording: \(error.localizedDescription).\(place)"
@@ -989,7 +1073,12 @@ final class AppModel {
     /// the replay being saved, and end a stream cleanly.
     func prepareToQuit() async {
         startCancelled = true
-        if session.streaming { stopStreaming() }
+        if session.streaming {
+            stopStreaming()
+            // The servers are told in the background: give that a moment, or
+            // they keep the stream open waiting for us.
+            try? await Task.sleep(for: .milliseconds(500))
+        }
         while starting { try? await Task.sleep(for: .milliseconds(50)) }
         if isBusyRecording, await finishRecording(open: false) == nil {
             let alert = NSAlert()
@@ -1063,7 +1152,7 @@ final class AppModel {
 
     func applyLiveEncode() {
         session.setLiveEncode(bitrate: min(max(streamKbps, 500), 50_000) * 1000, longSide: streamLongSide,
-                              keyframeSeconds: keyframeSeconds, autoBitrate: autoBitrate)
+                              keyframeSeconds: keyframeSeconds, autoBitrate: autoBitrate, fps: min(settings.fps, 60))
     }
 
     func loadStreamKey() { streamKey = Keychain.get(streamURL) ?? "" }

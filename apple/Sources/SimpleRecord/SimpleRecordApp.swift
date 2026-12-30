@@ -194,7 +194,17 @@ struct EditorRoot: View {
         .frame(minWidth: 900, minHeight: 600)
         .respectsReduceMotion()
         .task {
-            do { model = try EditorModel(files: ProjectFiles(url)) } catch { failure = error.localizedDescription }
+            let files = ProjectFiles(url)
+            do {
+                switch files.state {
+                case .complete: break
+                case .recording: throw EngineError("This is still being recorded. Stop the recording to open it.")
+                case .unfinished: _ = try await RecordingRecovery.recover(files)
+                }
+                model = try EditorModel(files: files)
+            } catch {
+                failure = error.localizedDescription
+            }
         }
     }
 }
@@ -249,11 +259,18 @@ struct ContentView: View {
                 .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 1).ignoresSafeArea() }
         }
         .overlay(alignment: .bottom) {
-            if model.crashedLastTime {
-                CrashBanner(report: { model.reportProblem() }, dismiss: { model.crashedLastTime = false })
-                    .padding(.bottom, 90)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            VStack(spacing: 8) {
+                if !model.unfinished.isEmpty {
+                    RecoveryBanner(files: model.unfinished, busy: model.recovering,
+                                   recover: { model.recoverUnfinished() }, dismiss: { model.leaveUnfinished() })
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if model.crashedLastTime {
+                    CrashBanner(report: { model.reportProblem() }, dismiss: { model.crashedLastTime = false })
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .padding(.bottom, 90)
         }
         .overlay(alignment: .top) { TopBanners().padding(.top, 10) }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: model.error)
@@ -346,6 +363,29 @@ private extension View {
             .padding(.vertical, 9)
             .background(.regularMaterial, in: Capsule())
             .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+    }
+}
+
+/// Recordings cut off by a crash or power loss: offers to recover them.
+struct RecoveryBanner: View {
+    let files: [ProjectFiles]
+    let busy: Bool
+    let recover: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "bandage.fill").foregroundStyle(.orange).accessibilityHidden(true)
+            Text(files.count == 1 ? "A recording was cut off before it was finished." :
+                "\(files.count) recordings were cut off before they were finished.").lineLimit(2)
+            if busy {
+                ProgressView().controlSize(.small).accessibilityLabel("Recovering")
+            } else {
+                Button("Recover", action: recover)
+                CloseButton(label: "Leave As It Is", action: dismiss)
+            }
+        }
+        .bannerStyle()
     }
 }
 

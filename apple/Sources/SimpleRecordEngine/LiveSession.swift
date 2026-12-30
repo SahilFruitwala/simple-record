@@ -666,6 +666,10 @@ public final class LiveSession: @unchecked Sendable {
     /// camera stopped), or with the last one. Nil when all is well.
     public var recordingProblem: String? { recorders.problem }
 
+    /// The screen can't be written any further: stop the recording, which
+    /// saves what there is.
+    public var recordingFailed: Bool { recorder?.error != nil }
+
     /// Saves the running recording's project and pointer log as it goes.
     private var journal: RecordingJournal?
     /// How much of `cursorLog`, and how many pointer images, are saved.
@@ -710,6 +714,8 @@ public final class LiveSession: @unchecked Sendable {
         let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let r = self.recorder, !r.isPaused else { return }
+                // Read each time: a recorded window can move.
+                let area = self.screen.captureArea
                 self.logCursor(at: r.elapsed, fps: fps, area: area)
                 if self.cursorLog.count - self.savedSamples >= fps * 2 { self.saveProgress(r, area: area) }
             }

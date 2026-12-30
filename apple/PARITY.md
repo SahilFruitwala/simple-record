@@ -56,6 +56,9 @@ implemented and unit- or probe-tested; nothing here replaces trying both apps on
 | Crash report | Offered after a crash | Same, with macOS's crash log |
 | Doctor | Hardware, permissions, encoders, devices, disk | Same (`SimpleRecord doctor`, and in Report a Problem) |
 | Release | DMG, signing | `apple/scripts/package.sh` and the Native release workflow (DMG, sha256, signing, notarisation when set up) |
+| Recording cut off by a crash or power loss | The file plays up to about 2 s before the cut | Offered for recovery at the next launch, or when opened |
+| Settings of the Rust app | - | Taken over at the first launch; stream keys only when asked for |
+| Self-test | Synthetic source | `SimpleRecord selftest` and `apple/scripts/selftest.sh`: record, edit, export, measure the sync |
 
 ## Still missing in Swift
 
@@ -68,7 +71,6 @@ implemented and unit- or probe-tested; nothing here replaces trying both apps on
 | HEVC streaming | `stream_codec` | Medium: Enhanced RTMP and HEVC in MPEG-TS | Few services take it |
 | Standalone CLI recording | `record` with every option on the command line | Medium | The Swift CLI records with the app's settings |
 | CLI `gif`, `zoom`, `play`, `probe` | Yes | Small each; the editor does all of them | Only if you script it |
-| Synthetic test source | For self-tests without permissions | Small | Development only |
 
 A second pass over every Rust module (settings, shortcuts, UI, menu bar, controls, dock,
 player) on 2026-11-30 found eight more gaps; all are now done (see the last rows of
