@@ -4,7 +4,9 @@
 #
 # Signing: $REC_SIGN_IDENTITY (see bundle.sh). Notarisation, when all of
 # $NOTARY_APPLE_ID, $NOTARY_TEAM_ID and $NOTARY_PASSWORD (an app-specific
-# password) are set: needs a Developer ID Application certificate.
+# password) are set, or $NOTARY_PROFILE names what `xcrun notarytool
+# store-credentials` saved in the keychain. Needs a Developer ID Application
+# certificate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/bundle.sh release
@@ -19,9 +21,14 @@ rm -rf "$stage"
 if [ -n "${REC_SIGN_IDENTITY:-}" ]; then
     codesign --force --sign "$REC_SIGN_IDENTITY" "$dmg"
 fi
-if [ -n "${NOTARY_APPLE_ID:-}" ] && [ -n "${NOTARY_TEAM_ID:-}" ] && [ -n "${NOTARY_PASSWORD:-}" ]; then
-    xcrun notarytool submit "$dmg" --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" \
-        --password "$NOTARY_PASSWORD" --wait
+notary=()
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+    notary=(--keychain-profile "$NOTARY_PROFILE")
+elif [ -n "${NOTARY_APPLE_ID:-}" ] && [ -n "${NOTARY_TEAM_ID:-}" ] && [ -n "${NOTARY_PASSWORD:-}" ]; then
+    notary=(--apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD")
+fi
+if [ ${#notary[@]} -gt 0 ]; then
+    xcrun notarytool submit "$dmg" "${notary[@]}" --wait
     xcrun stapler staple "$dmg"
 else
     echo "Not notarised (no NOTARY_* settings)"

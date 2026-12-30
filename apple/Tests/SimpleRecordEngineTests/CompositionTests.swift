@@ -34,6 +34,12 @@ final class CompositionTests: XCTestCase {
         let files = ProjectFiles(folder)
         try await movie(files.screen, frames: 60)
         try await movie(files.camera, frames: 30)
+        return try await build(clips: clips)
+    }
+
+    /// `clips` of the movies already in the folder.
+    private func build(clips: [Clip]) async throws -> ProjectComposition {
+        let files = ProjectFiles(folder)
         let rec = RecordingInfo(fps: 30, duration: 2, screenWidth: 320, screenHeight: 240, cameraWidth: 320, cameraHeight: 240)
         var project = EditProject(name: "Test", recording: rec, look: Look())
         project.clips = clips
@@ -73,6 +79,66 @@ final class CompositionTests: XCTestCase {
         }
         let length = try await comp.asset.load(.duration)
         XCTAssertEqual(at.seconds, length.seconds, accuracy: 0.002)
+    }
+
+    /// AVFoundation rounds scaled times to nanoseconds, which can put the end
+    /// of a sped-up clip past the last instruction: exports then fail
+    /// (-11841), or run on after the edit's end if they're let to.
+    func testSpedUpEndingsStopExactlyWhereTheEditDoes() async throws {
+        let files = ProjectFiles(folder)
+        try await movie(files.screen, frames: 60)
+        try await movie(files.camera, frames: 30)
+        for i in 0..<60 {
+            let start = 0.5 + Double(i) / 600
+            for speed in [1.5, 2, 3] {
+                let comp = try await build(clips: [Clip(start: 0, end: 0.4), Clip(start: start, end: 2, speed: speed)])
+                let whole = CMTimeRange(start: .zero, duration: try await comp.asset.load(.duration))
+                let valid = try await comp.video.isValid(for: comp.asset, timeRange: whole, validationDelegate: nil)
+                XCTAssertTrue(valid, "from \(start) s at \(speed)x")
+                for t in comp.asset.tracks {
+                    XCTAssertEqual(CMTimeCompare(t.timeRange.end, try XCTUnwrap(comp.video.instructions.last).timeRange.end), 0,
+                                   "\(t.mediaType.rawValue) from \(start) s at \(speed)x")
+                }
+                let ticks = whole.end.seconds * 600
+                XCTAssertEqual(ticks, ticks.rounded(), accuracy: 1e-7, "from \(start) s at \(speed)x")
+            }
+        }
+    }
+
+    /// Changing the speed of sound leaves some over after the edit's end.
+    func testSpedUpSoundEndsWithThePicture() async throws {
+        let files = ProjectFiles(folder)
+        let silent = folder.appendingPathComponent("silent.mov"), tone = folder.appendingPathComponent("tone.caf")
+        try await movie(silent, frames: 60)
+        do {
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 96000))
+            buffer.frameLength = 96000
+            for c in 0..<2 { for i in 0..<96000 { buffer.floatChannelData![c][i] = 0.3 * sin(Float(i) * 0.0576) } }
+            try AVAudioFile(forWriting: tone, settings: format.settings).write(from: buffer)
+        }
+        let both = AVMutableComposition()
+        let sources = [(AVURLAsset(url: silent), AVMediaType.video), (AVURLAsset(url: tone), .audio)]
+        for (asset, type) in sources {
+            let from = try await asset.loadTracks(withMediaType: type)[0]
+            let to = try XCTUnwrap(both.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid))
+            try to.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(value: 2, timescale: 1)), of: from, at: .zero)
+        }
+        let session = try XCTUnwrap(AVAssetExportSession(asset: both, presetName: AVAssetExportPresetPassthrough))
+        try await session.export(to: files.screen, as: .mov)
+
+        var project = EditProject(name: "Test", recording: RecordingInfo(fps: 30, duration: 2, screenWidth: 320, screenHeight: 240,
+                                                                         systemAudioTrack: 0), look: Look())
+        project.clips = [Clip(start: 0, end: 1), Clip(start: 1, end: 2, speed: 2)]
+        let box = ProjectRenderBox(ProjectRenderState(project: project, log: nil, cursors: nil, compositor: Compositor()))
+        let url = folder.appendingPathComponent("sped.mp4")
+        try await ProjectExporter.export(files: files, box: box, options: .init(longSide: 320, fps: 30, codec: .h264, container: .mp4),
+                                         to: url) { _ in }
+        let made = AVURLAsset(url: url)
+        for type in [AVMediaType.video, .audio] {
+            let range = try await made.loadTracks(withMediaType: type)[0].load(.timeRange)
+            XCTAssertEqual(range.end.seconds, 1.5, accuracy: 0.02, type.rawValue)
+        }
     }
 
     /// H.264 above 1440p is encoded without AVAssetExportSession: it has the
