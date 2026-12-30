@@ -44,7 +44,7 @@ jobs:
       - name: Tests
         run: cargo test --locked
       - name: Engine smart zoom tests
-        run: cargo test --locked -p zerorec --lib zoom::
+        run: "cargo test --locked -p zerorec --lib zoom::"
       - name: Scene sources end to end (video file, web page, chroma key)
         run: scripts/sources-check.sh target/debug/simple-record
 
