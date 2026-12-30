@@ -281,7 +281,12 @@ struct ContentView: View {
                 NSApp.activate()
             }
         }
-        .sheet(isPresented: $model.showWelcome) { WelcomeView().environment(model).respectsReduceMotion() }
+        .sheet(isPresented: $model.showWelcome) {
+            WelcomeView().environment(model).respectsReduceMotion()
+                // An open sheet blocks quitting by default: its own Restart
+                // button, macOS's Quit & Reopen and logging out.
+                .background(WindowReader { $0?.preventsApplicationTerminationWhenModal = false })
+        }
         .preferredColorScheme(.dark)
         .respectsReduceMotion()
     }
