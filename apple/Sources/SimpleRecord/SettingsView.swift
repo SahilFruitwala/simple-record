@@ -59,7 +59,7 @@ struct RecordingSettings: View {
                 Text("5120 (5K)").tag(5120)
             }
             Picker("Frame rate", selection: $model.settings.fps) {
-                ForEach([24, 30, 60, 120], id: \.self) { Text("\($0) fps").tag($0) }
+                ForEach([24, 25, 30, 50, 60, 120], id: \.self) { Text("\($0) fps").tag($0) }
             }
             Picker(selection: $model.settings.quality) {
                 ForEach(RecordingQuality.allCases) { Text($0.label).tag($0) }
@@ -208,10 +208,13 @@ struct MicFilterSections: View {
         LabeledContent(title) {
             HStack {
                 Slider(value: value, in: range)
+                    .accessibilityLabel(title)
+                    .accessibilityValue("\(Int(value.wrappedValue.rounded())) \(unit)")
                 Text("\(value.wrappedValue, specifier: "%.0f") \(unit)")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .frame(width: 64, alignment: .trailing)
+                    .accessibilityHidden(true)
             }
         }
         .help(help ?? "")
@@ -224,18 +227,22 @@ struct ShortcutSettings: View {
     var body: some View {
         @Bindable var model = model
         Form {
-            LabeledContent("Start / stop recording") { HotkeyField(hotkey: $model.settings.hotkeys.record) }
-            LabeledContent("Pause / resume") { HotkeyField(hotkey: $model.settings.hotkeys.pause) }
-            LabeledContent("Save replay") { HotkeyField(hotkey: $model.settings.hotkeys.saveReplay) }
-            LabeledContent("Go live / stop stream") { HotkeyField(hotkey: $model.settings.hotkeys.stream) }
-            LabeledContent("Next layout") { HotkeyField(hotkey: $model.settings.hotkeys.nextScene) }
-            LabeledContent("Previous layout") { HotkeyField(hotkey: $model.settings.hotkeys.previousScene) }
-            LabeledContent("Go Live (studio mode)") { HotkeyField(hotkey: $model.settings.hotkeys.studioGo) }
+            LabeledContent("Start / stop recording") { HotkeyField(action: "starting and stopping a recording", hotkey: $model.settings.hotkeys.record) }
+            LabeledContent("Pause / resume") { HotkeyField(action: "pausing", hotkey: $model.settings.hotkeys.pause) }
+            LabeledContent("Save replay") { HotkeyField(action: "saving a replay", hotkey: $model.settings.hotkeys.saveReplay) }
+            LabeledContent("Go live / stop stream") { HotkeyField(action: "streaming", hotkey: $model.settings.hotkeys.stream) }
+            LabeledContent("Next layout") { HotkeyField(action: "the next layout", hotkey: $model.settings.hotkeys.nextScene) }
+            LabeledContent("Previous layout") { HotkeyField(action: "the previous layout", hotkey: $model.settings.hotkeys.previousScene) }
+            LabeledContent("Go Live (studio mode)") { HotkeyField(action: "going live in studio mode", hotkey: $model.settings.hotkeys.studioGo) }
             if model.settings.hotkeys.hasConflict {
                 Label("Two actions have the same shortcut", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)
             }
-            Text("These work while another app is in front. In the editor: Space plays, ⌘B splits, Delete removes the selection, the arrows step a frame.")
+            if !model.takenShortcuts.isEmpty {
+                Label("\(model.takenShortcuts.joined(separator: ", ")) can't be used: another app has it", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+            }
+            Text("These work while another app is in front (Save replay only while the replay buffer is on). In the editor: Space plays, ⌘B splits, Delete removes the selection, the arrows step a frame.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }

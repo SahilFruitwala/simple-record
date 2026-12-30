@@ -63,7 +63,7 @@ public final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBuffer
 
     /// Whether there's a microphone and macOS lets the app use it (or
     /// hasn't asked yet).
-    static var microphoneAllowed: Bool {
+    public static var microphoneAllowed: Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .denied, .restricted: false
         default: AVCaptureDevice.default(for: .audio) != nil
@@ -182,10 +182,9 @@ public final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBuffer
     public func captureOutput(_ output: AVCaptureOutput, didOutput sb: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pb = sb.imageBuffer else { return }
         // A frame on its way as the camera stops would stay on screen.
-        let wanted: Bool = lock.withLock {
-            if state.running { state.hasFrame = true }
-            return state.running
-        }
-        if wanted { onFrame?(pb, sb.presentationTimeStamp) }
+        guard isRunning else { return }
+        onFrame?(pb, sb.presentationTimeStamp)
+        // Only now: a recording waiting for the camera reads the frame next.
+        lock.withLock { state.hasFrame = true }
     }
 }

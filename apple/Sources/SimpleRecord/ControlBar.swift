@@ -18,8 +18,8 @@ struct ControlBar: View {
                 }
                 RecordButton(recording: model.status.recording) { model.toggleRecording() }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
-                Timecode(seconds: model.status.elapsed, recording: model.status.recording, paused: model.status.paused)
-                    .frame(width: 104, alignment: .leading)
+                    .disabled(model.finishing)
+                time.frame(width: 104, alignment: .leading)
             }
             .fixedSize()
             CaptureTarget()
@@ -31,6 +31,16 @@ struct ControlBar: View {
         .overlay(Capsule(style: .continuous).strokeBorder(.white.opacity(0.06)))
         .animation(.spring(response: 0.38, dampingFraction: 0.8), value: model.status.recording)
     }
+
+    @ViewBuilder private var time: some View {
+        if model.starting {
+            Text("Starting…").foregroundStyle(Theme.muted)
+        } else if model.finishing {
+            Text("Saving…").foregroundStyle(Theme.muted)
+        } else {
+            Timecode(seconds: model.status.elapsed, recording: model.status.recording, paused: model.status.paused)
+        }
+    }
 }
 
 /// A circle that morphs into a rounded stop square, with a soft breathing
@@ -38,6 +48,7 @@ struct ControlBar: View {
 struct RecordButton: View {
     var recording: Bool
     var action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hover = false
     @State private var pressed = false
 
@@ -53,7 +64,7 @@ struct RecordButton: View {
                     .shadow(color: .red.opacity(recording ? 0.6 : 0.25), radius: recording ? 8 : 4)
             }
             .overlay {
-                if recording {
+                if recording && !reduceMotion {
                     Circle()
                         .stroke(Color.red.opacity(0.5), lineWidth: 2)
                         .frame(width: 46, height: 46)
@@ -93,6 +104,7 @@ struct PauseButton: View {
         .buttonStyle(.plain)
         .keyboardShortcut("p", modifiers: [.command, .shift])
         .help(paused ? "Resume (⇧⌘P)" : "Pause (⇧⌘P)")
+        .accessibilityLabel(paused ? "Resume recording" : "Pause recording")
     }
 }
 
@@ -102,14 +114,17 @@ struct Timecode: View {
     var seconds: Double
     var recording: Bool
     var paused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 7) {
-            Circle()
-                .fill(recording ? (paused ? Color.orange : Color.red) : Color.secondary.opacity(0.4))
+            // Paused is two bars, not only another colour.
+            Image(systemName: paused && recording ? "pause.fill" : "circle.fill")
+                .font(.system(size: 7))
+                .foregroundStyle(recording ? (paused ? Color.orange : Color.red) : Color.secondary.opacity(0.4))
                 .frame(width: 7, height: 7)
                 .opacity(recording && !paused ? 1 : 0.8)
-                .phaseAnimator(recording && !paused ? [1.0, 0.35] : [1.0]) { v, o in
+                .phaseAnimator(recording && !paused && !reduceMotion ? [1.0, 0.35] : [1.0]) { v, o in
                     v.opacity(o)
                 } animation: { _ in
                     .easeInOut(duration: 0.8)
@@ -117,9 +132,12 @@ struct Timecode: View {
             Text(format(seconds))
                 .font(.system(size: 17, weight: .medium, design: .monospaced))
                 .contentTransition(.numericText(countsDown: false))
-                .animation(.snappy(duration: 0.2), value: Int(seconds))
+                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: Int(seconds))
                 .foregroundStyle(recording ? (paused ? Color.orange : Theme.tally) : Theme.muted)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(recording ? (paused ? "Paused" : "Recording") : "Not recording")
+        .accessibilityValue(recording ? format(seconds) : "")
     }
 
     private func format(_ s: Double) -> String {
@@ -219,7 +237,14 @@ struct Chip: View {
         .onHover { hover = $0 }
         .help("\(helpText): \(on ? "on" : "off")")
         .accessibilityLabel(helpText)
-        .accessibilityValue(on ? "On" : "Off")
+        .accessibilityValue(spokenValue)
+    }
+
+    /// On or off, and for sound whether any is arriving.
+    private var spokenValue: String {
+        guard on else { return "Off" }
+        guard let level else { return "On" }
+        return level > 0.02 ? "On, level \(Int((min(max(level, 0), 1) * 10).rounded()) * 10) percent" : "On, silent"
     }
 }
 
@@ -280,6 +305,8 @@ struct CaptureTarget: View {
         .fixedSize()
         .disabled(model.status.recording)
         .help("What to record: a display, an area or a window")
+        .accessibilityLabel("What to record")
+        .accessibilityValue(label(s))
         .task { await model.refreshWindows() }
         // Windows come and go: list them fresh when the pointer reaches the menu.
         .onHover { if $0 { Task { await model.refreshWindows() } } }
@@ -303,6 +330,7 @@ struct CaptureTarget: View {
 
     private func pick(app: String) {
         model.settings.windowID = nil
+        model.settings.region = nil
         model.settings.appBundleID = app
     }
 

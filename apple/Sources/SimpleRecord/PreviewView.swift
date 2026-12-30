@@ -111,6 +111,10 @@ struct PreviewStage: View {
                     }
                     .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
                     .gesture(cameraDrag(size: size))
+                    .accessibilityElement()
+                    .accessibilityLabel("Preview of the recording")
+                    .accessibilityValue(spokenScene)
+                    .accessibilityActions { cameraMoves }
                     .animation(.spring(response: 0.5, dampingFraction: 0.86), value: aspect)
 
                 if !model.screenAccess {
@@ -119,6 +123,21 @@ struct PreviewStage: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+
+    private var spokenScene: String {
+        model.sourcesRunning ? model.settings.look.scene.label : "No picture"
+    }
+
+    /// Dragging the camera, for VoiceOver.
+    @ViewBuilder private var cameraMoves: some View {
+        if model.settings.look.hasPip && model.settings.camera {
+            ForEach(PlacementPicker.options.indices, id: \.self) { i in
+                Button("Move the camera: \(PlacementPicker.options[i].2)") {
+                    model.settings.look.pip.place = PlacementPicker.options[i].0
+                }
+            }
         }
     }
 
@@ -173,6 +192,7 @@ struct PermissionCard: View {
                 .font(.system(size: 40, weight: .light))
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             Text("Allow Screen Recording")
                 .font(.title3.weight(.semibold))
             Text("SimpleRecord needs permission to see your screen. macOS applies it after a restart of the app.")
@@ -188,19 +208,10 @@ struct PermissionCard: View {
             HStack {
                 Button("Open System Settings") { model.requestScreenAccess() }
                     .buttonStyle(.borderedProminent)
-                Button("Restart") { relaunch() }
+                Button("Restart") { model.relaunch() }
             }
         }
         .padding(28)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
-
-    private func relaunch() {
-        let url = Bundle.main.bundleURL
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        }
     }
 }

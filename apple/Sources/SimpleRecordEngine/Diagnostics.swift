@@ -9,8 +9,8 @@ public enum Log {
     public static let record = Logger(subsystem: subsystem, category: "record")
     public static let export = Logger(subsystem: subsystem, category: "export")
 
-    /// Writes this run's log, the system and the settings (no file paths
-    /// beyond the project names) to a text file in `folder`; returns it.
+    /// Writes this run's log, the system, the settings as given (leave private
+    /// details out first) and the last crash to a text file in `folder`.
     public static func report(into folder: URL, settings: String, system: String = "", crash: URL? = nil) throws -> URL {
         let store = try OSLogStore(scope: .currentProcessIdentifier)
         let entries = try store.getEntries(matching: NSPredicate(format: "subsystem == %@", subsystem))
