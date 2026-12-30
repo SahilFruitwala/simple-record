@@ -105,7 +105,7 @@ final class EditorModel {
         let now = CACurrentMediaTime()
         let joins = continuous && lastEdit.map { $0.name == name && now - $0.at < 0.7 } ?? false
         set(p, name: name, undoable: !joins)
-        lastEdit = continuous ? (name, now) : nil
+        lastEdit = continuous ? (name: name, at: now) : nil
     }
 
     private func set(_ p: EditProject, name: String, undoable: Bool = true) {
@@ -185,7 +185,7 @@ final class EditorModel {
         let files = files, box = box, size = renderSize
         compositionStructure = structure
         // A rebuild that replaces an unfinished one carries on from the same place.
-        if resume == nil { resume = (time, player.rate) }
+        if resume == nil { resume = (time: time, rate: player.rate) }
         rebuildTask = Task {
             do {
                 // 120 frames a second: as smooth as a ProMotion display.
