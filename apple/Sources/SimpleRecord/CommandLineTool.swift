@@ -31,6 +31,11 @@ enum CommandLineTool {
       devices               displays, windows, cameras and microphones
       permissions           Screen Recording, Camera and Microphone access
       doctor                this Mac, permissions, encoders, devices and disk
+      selftest              record, edit and export made-up media and check the
+                            result; needs no permission or devices
+        --case NAME         only this case (can be repeated)
+        --keep DIR          keep the movies in DIR
+        --list              the cases
       stream-key URL        store the stream key for URL (read from stdin)
       help                  this text
     """
@@ -38,7 +43,7 @@ enum CommandLineTool {
     /// The commands handled here; anything else (Xcode's and macOS's own
     /// launch arguments, the launch flags) opens the app.
     static let commands: Set<String> = ["record", "stop", "pause", "resume", "toggle", "save-replay", "stream",
-                                        "mute", "unmute", "devices", "permissions", "doctor", "stream-key",
+                                        "mute", "unmute", "devices", "permissions", "doctor", "selftest", "stream-key",
                                         "help", "--help", "-h"]
 
     /// Runs a command and exits, or returns to open the app.
@@ -67,6 +72,8 @@ enum CommandLineTool {
                 print(await Doctor.report(outputFolder: folder))
                 return 0
             }
+        case "selftest":
+            return selftest(rest)
         case "stream-key":
             guard let url = rest.first else {
                 FileHandle.standardError.write(Data("stream-key needs the stream URL\n".utf8))
@@ -78,6 +85,46 @@ enum CommandLineTool {
             return 0
         default:
             return send(cmd, rest)
+        }
+    }
+
+    /// Runs the self-test's cases: 0 when they pass, 1 when any fails or none
+    /// could run, 2 for a mistake in the options.
+    private static func selftest(_ options: [String]) -> Int32 {
+        func usageError(_ s: String) -> Int32 {
+            FileHandle.standardError.write(Data((s + "\n").utf8))
+            return 2
+        }
+        let known = SelfTest.list
+        var names: [String] = []
+        var keep: URL?
+        var rest = options[...]
+        while let option = rest.popFirst() {
+            switch option {
+            case "--list":
+                for c in known { print("\(c.name)\t\(c.summary)") }
+                return 0
+            case "--case":
+                guard let name = rest.popFirst() else { return usageError("--case needs a name") }
+                guard known.contains(where: { $0.name == name }) else {
+                    return usageError("No case called \(name); --list shows them")
+                }
+                names.append(name)
+            case "--keep":
+                guard let path = rest.popFirst() else { return usageError("--keep needs a folder") }
+                keep = URL(fileURLWithPath: path, isDirectory: true)
+            default:
+                return usageError("selftest doesn't know \(option)")
+            }
+        }
+        let cases = names, folder = keep
+        return blocking {
+            // Written straight out: a pipe would hold printed lines back, and
+            // lose them if a case crashed.
+            let ok = await SelfTest.run(cases, keep: folder) { line in
+                FileHandle.standardOutput.write(Data((line + "\n").utf8))
+            }
+            return ok ? 0 : 1
         }
     }
 
