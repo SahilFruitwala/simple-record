@@ -19,6 +19,20 @@ final class AudioContinuityTests: XCTestCase {
         XCTAssertEqual(a.seconds, 0.56, accuracy: 1e-9)
     }
 
+    /// The track may sit up to 2 ms off the clock, so a lost 10 ms buffer can
+    /// look like a gap of 8 ms. It is still a gap: easing it would leave
+    /// the sound early for seconds.
+    func testALostBufferIsAGapWhateverTheJitter() {
+        for off in [-0.0021, -0.002, -0.00001, 0, 0.00001, 0.002] {
+            var a = AudioContinuity(rate: 48000)
+            _ = a.place(at: 0, count: 480)
+            let at = 0.02 + off
+            let p = a.place(at: at, count: 480)
+            XCTAssertEqual(p?.frames, 480, "off by \(off)")
+            XCTAssertEqual(a.seconds, at + 0.01, accuracy: 0.0001, "off by \(off)")
+        }
+    }
+
     /// The limits are times, so they scale with the source's rate.
     func testLimitsFollowTheRate() {
         var a = AudioContinuity(rate: 16000)

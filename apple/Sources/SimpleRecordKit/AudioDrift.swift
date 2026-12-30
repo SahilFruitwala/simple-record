@@ -9,9 +9,11 @@ public enum AudioDrift {
     public static let rate = 48000.0
     /// Timestamp jitter up to this many samples (2 ms) counts as continuous.
     public static let snap = 96
-    /// A source this far (10 ms, in samples) from where its samples have
+    /// A source this far (7.5 ms, in samples) from where its samples have
     /// reached has a real gap or overlap; nearer, it is eased with `step`.
-    public static let realign = 480
+    /// Devices deliver 10 ms at a time or more, and `snap` lets a source sit
+    /// 2 ms off, so losing one buffer can look like a gap of just 8 ms.
+    public static let realign = 360
 
     /// Samples to add (positive) or drop (negative) from a buffer of `count`
     /// samples that starts `gap` samples after where its source has reached:

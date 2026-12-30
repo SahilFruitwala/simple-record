@@ -52,6 +52,18 @@ final class LiveMixerTests: XCTestCase {
         XCTAssertEqual(out[7200], 0.25)
     }
 
+    /// Stamped 1 ms early, so the gap looks like 9 ms: still a lost buffer.
+    func testOneLostBufferIsAGapDespiteJitter() {
+        var m = LiveMixer()
+        m.push(.system, at: 0, rate: rate, level(0.25, 480))
+        m.push(.system, at: 0.019, rate: rate, level(0.25, 480))
+        let out = drain(&m).samples
+        XCTAssertEqual(out.count, 1392)
+        XCTAssertEqual(out[480], 0)
+        XCTAssertEqual(out[911], 0)
+        XCTAssertEqual(out[912], 0.25)
+    }
+
     func testOverlapIsNeverSummedWithItself() {
         var m = LiveMixer()
         m.push(.system, at: 0, rate: rate, level(0.25, 4800))
