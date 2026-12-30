@@ -1,6 +1,7 @@
 import CoreImage
 import Foundation
 import Metal
+import QuartzCore
 import SimpleRecordKit
 
 /// Background pictures, scaled to cover the frame and blurred once, then
@@ -19,6 +20,9 @@ public final class BackgroundImages: @unchecked Sendable {
     private let lock = NSLock()
     private var cache: [Key: MTLTexture] = [:]
     private var order: [Key] = []
+    /// Pictures that couldn't be read, and when: tried again now and then
+    /// (the disk may come back), not on every frame.
+    private var missing: [Key: CFTimeInterval] = [:]
     /// Long side of the cached picture; the compositor scales it to the output.
     private let longSide = 2560
 
@@ -34,18 +38,25 @@ public final class BackgroundImages: @unchecked Sendable {
         let key = Key(path: path, blur: (bg.blur * 1000).rounded() / 1000, aspect: Int((aspect * 100).rounded()))
         lock.lock()
         if let t = cache[key] { lock.unlock(); return SourceTexture(t) }
+        if let at = missing[key], CACurrentMediaTime() - at < 2 { lock.unlock(); return nil }
         lock.unlock()
-        guard let t = render(path: path, blur: key.blur, aspect: aspect) else { return nil }
+        guard let t = render(path: path, blur: key.blur, aspect: aspect) else {
+            lock.lock()
+            missing[key] = CACurrentMediaTime()
+            lock.unlock()
+            return nil
+        }
         lock.lock()
-        cache[key] = t
-        order.append(key)
+        missing[key] = nil
+        if cache.updateValue(t, forKey: key) == nil { order.append(key) }
         if order.count > 4 { cache[order.removeFirst()] = nil }
         lock.unlock()
         return SourceTexture(t)
     }
 
     private func render(path: String, blur: Double, aspect: Double) -> MTLTexture? {
-        guard let image = CIImage(contentsOf: URL(fileURLWithPath: path)), !image.extent.isEmpty else { return nil }
+        guard let image = CIImage(contentsOf: URL(fileURLWithPath: path),
+                                  options: [.applyOrientationProperty: true]), !image.extent.isEmpty else { return nil }
         let (w, h) = evenSize(aspect: aspect, longSide: longSide)
         let tw = CGFloat(w), th = CGFloat(h)
         let e = image.extent

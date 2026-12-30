@@ -12,7 +12,10 @@ public final class MetalContext: @unchecked Sendable {
     let layerPipeline: MTLRenderPipelineState
     let backgroundPipeline: MTLRenderPipelineState
     let linearSampler: MTLSamplerState
-    let textureCache: CVMetalTextureCache
+    private let textureCache: CVMetalTextureCache
+    /// The cache is shared by capture, playback and export threads.
+    private let cacheLock = NSLock()
+    private var wrapped = 0
 
     public static let shared: MetalContext = {
         do { return try MetalContext() } catch { fatalError("Metal isn't available: \(error)") }
@@ -71,15 +74,25 @@ public final class MetalContext: @unchecked Sendable {
     public func texture(_ pb: CVPixelBuffer) -> (MTLTexture, CVMetalTexture)? {
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         var cv: CVMetalTexture?
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        // Lets go of buffers no longer drawn, or their memory is kept.
+        wrapped += 1
+        if wrapped % 120 == 0 { CVMetalTextureCacheFlush(textureCache, 0) }
         let status = CVMetalTextureCacheCreateTextureFromImage(nil, textureCache, pb, nil, .bgra8Unorm, w, h, 0, &cv)
         guard status == kCVReturnSuccess, let cv, let t = CVMetalTextureGetTexture(cv) else { return nil }
         return (t, cv)
     }
 
-    /// A texture holding `image`, premultiplied (pointer images, pictures).
+    /// The longest side a texture can have.
+    static let maxTextureSide = 16384
+
+    /// A texture holding `image`, premultiplied (pointer images, pictures),
+    /// scaled down if it's larger than a texture can be.
     public func texture(_ image: CGImage) -> MTLTexture? {
-        let w = image.width, h = image.height
-        guard w > 0, h > 0 else { return nil }
+        guard image.width > 0, image.height > 0 else { return nil }
+        let k = min(1, Double(Self.maxTextureSide) / Double(max(image.width, image.height)))
+        let w = max(1, Int(Double(image.width) * k)), h = max(1, Int(Double(image.height) * k))
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
         let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
