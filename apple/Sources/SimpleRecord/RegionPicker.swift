@@ -8,6 +8,11 @@ import SimpleRecordKit
 @MainActor
 final class RegionPicker {
     private static var current: RegionPicker?
+    /// Borderless windows don't get the keyboard unless they say so, and
+    /// without it Escape and Return do nothing.
+    private final class KeyWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+    }
     private let window: NSWindow
     private let done: (CaptureRegion?) -> Void
 
@@ -20,7 +25,7 @@ final class RegionPicker {
 
     private init(screen: NSScreen, initial: CaptureRegion?, done: @escaping (CaptureRegion?) -> Void) {
         self.done = done
-        window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window = KeyWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.level = .screenSaver
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -97,8 +102,52 @@ private final class RegionView: NSView {
         needsDisplay = true
     }
 
+    /// The arrow keys move the area, or resize it from its bottom right with
+    /// Shift; the first one starts with the middle of the display.
+    private func nudge(_ dx: CGFloat, _ dy: CGFloat, resize: Bool) {
+        let minimum = CGFloat(CaptureRegion.minimumSide)
+        guard var s = selection else {
+            selection = bounds.insetBy(dx: bounds.width / 4, dy: bounds.height / 4).integral
+            changed()
+            return
+        }
+        if resize {
+            let top = s.maxY
+            s.size.width = min(max(minimum, s.width + dx), bounds.width - s.minX)
+            s.size.height = min(max(minimum, s.height - dy), top)
+            s.origin.y = top - s.height
+        } else {
+            s.origin.x = min(max(0, s.minX + dx), bounds.width - s.width)
+            s.origin.y = min(max(0, s.minY + dy), bounds.height - s.height)
+        }
+        selection = s
+        changed()
+    }
+
+    private func changed() {
+        needsDisplay = true
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .layoutArea }
+    override func accessibilityLabel() -> String? { "Area to record" }
+    override func accessibilityHelp() -> String? {
+        "Arrow keys move the area, with Shift they resize it. Return records it, Escape cancels."
+    }
+    override func accessibilityValue() -> Any? {
+        guard let s = selection else { return "None" }
+        return "\(Int(s.width)) by \(Int(s.height)) points, \(Int(s.minX)) from the left, \(Int(bounds.height - s.maxY)) from the top"
+    }
+
     override func keyDown(with e: NSEvent) {
+        let step: CGFloat = 10
+        let resize = e.modifierFlags.contains(.shift)
         switch e.keyCode {
+        case 123: nudge(-step, 0, resize: resize)
+        case 124: nudge(step, 0, resize: resize)
+        case 125: nudge(0, -step, resize: resize)
+        case 126: nudge(0, step, resize: resize)
         case 53: onFinish?(nil) // Escape
         case 36, 76: if selection != nil { onFinish?(selection) } // Return, Enter
         default: super.keyDown(with: e)
@@ -118,9 +167,9 @@ private final class RegionView: NSView {
             border.lineWidth = 2
             border.stroke()
             label("\(Int(s.width)) × \(Int(s.height))", at: NSPoint(x: s.minX, y: max(8, s.minY - 30)))
-            hint = "Return to record this area · drag inside to move · Esc to cancel"
+            hint = "Return to record this area · drag inside or use the arrows to move · Esc to cancel"
         } else {
-            hint = "Drag to choose the area to record · Esc to cancel"
+            hint = "Drag to choose the area to record, or use the arrow keys · Esc to cancel"
         }
         label(hint, at: NSPoint(x: bounds.midX, y: bounds.maxY - 80), centered: true)
     }

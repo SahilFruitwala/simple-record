@@ -12,20 +12,7 @@ struct BlurPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(model.project.blurRegions.sorted { $0.start < $1.start }) { b in
                     let on = model.selectedBlur == b.id
-                    HStack {
-                        Image(systemName: "eye.slash").foregroundStyle(.secondary)
-                        Text("\(timeLabel(b.start)) – \(timeLabel(b.end))").monospacedDigit()
-                        Spacer()
-                        Button { model.removeBlur(b.id) } label: { Image(systemName: "trash") }
-                            .buttonStyle(.plain).foregroundStyle(.secondary).help("Delete")
-                    }
-                    .font(.callout)
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .background(on ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.04),
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .contentShape(Rectangle())
-                    .onTapGesture { model.selectedBlur = on ? nil : b.id }
+                    row(b, on: on)
                     if on, let binding = model.blurBinding(b.id) {
                         BlurEditor(blur: binding, playhead: model.sourceTimeAtPlayhead)
                             .padding(.leading, 6)
@@ -36,6 +23,32 @@ struct BlurPanel: View {
             }
             .controlSize(.small)
         }
+    }
+
+    private func row(_ b: BlurRegion, on: Bool) -> some View {
+        let span = "\(timeLabel(b.start)) – \(timeLabel(b.end))"
+        return HStack {
+            Button { model.selectedBlur = on ? nil : b.id } label: {
+                HStack {
+                    Image(systemName: "eye.slash").foregroundStyle(.secondary)
+                    Text(span).monospacedDigit()
+                    Spacer()
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Blur, \(span)")
+            .accessibilityAddTraits(on ? .isSelected : [])
+            Button { model.removeBlur(b.id) } label: { Image(systemName: "trash") }
+                .foregroundStyle(.secondary).help("Delete")
+                .accessibilityLabel("Delete the blur, \(span)")
+        }
+        .buttonStyle(.plain)
+        .font(.callout)
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(on ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.04),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -63,6 +76,14 @@ struct BlurEditor: View {
 struct CaptionsPanel: View {
     let model: EditorModel
 
+    /// A field may ask once more for a line that Remove or Redo took away.
+    private func caption(_ i: Int) -> Binding<String> {
+        Binding(get: { model.project.captions.indices.contains(i) ? model.project.captions[i].text : "" }, set: { text in
+            guard model.project.captions.indices.contains(i) else { return }
+            model.binding(\.captions[i].text, "Edit Caption").wrappedValue = text
+        })
+    }
+
     var body: some View {
         if model.project.recording.micTrack != nil {
             InspectorSection("") {
@@ -84,7 +105,7 @@ struct CaptionsPanel: View {
                         HStack {
                             Text("Colour")
                             Spacer()
-                            ColorPicker("", selection: model.binding(\.captionStyle.color, "Caption Colour").color,
+                            ColorPicker("Caption colour", selection: model.binding(\.captionStyle.color, "Caption Colour").color,
                                         supportsOpacity: false).labelsHidden()
                         }
                         .font(.callout)
@@ -94,7 +115,7 @@ struct CaptionsPanel: View {
                                     HStack(alignment: .firstTextBaseline) {
                                         Text(timeLabel(model.project.captions[i].start))
                                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                        TextField("", text: model.binding(\.captions[i].text, "Edit Caption"))
+                                        TextField("Caption", text: caption(i))
                                             .textFieldStyle(.plain)
                                     }
                                 }
@@ -132,6 +153,7 @@ struct MusicControls: View {
                         Image(systemName: "trash")
                     }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Remove music")
+                    .accessibilityLabel("Remove music")
                 }
                 .font(.callout)
                 LabeledSlider(title: "Music", value: Binding(

@@ -103,7 +103,7 @@ struct WelcomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                Button("Restart SimpleRecord") { relaunch() }
+                Button("Restart SimpleRecord") { model.relaunch() }
                     .help("macOS applies Screen Recording after a restart")
                 Spacer()
                 Button(states[.screen] == true ? "Get Started" : "Continue Without Screen Recording") {
@@ -128,6 +128,7 @@ struct WelcomeView: View {
                 .font(.title2)
                 .frame(width: 36)
                 .foregroundStyle(on ? Color.green : Color.secondary)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(p.title).font(.headline)
                 Text(p.why).font(.callout).foregroundStyle(.secondary)
@@ -140,6 +141,7 @@ struct WelcomeView: View {
                     .transition(.scale.combined(with: .opacity))
             } else {
                 Button(p.denied ? "Open Settings" : "Allow…") { Task { await p.request(); refresh() } }
+                    .accessibilityLabel(p.denied ? "Open Settings for \(p.title)" : "Allow \(p.title)")
                     .buttonStyle(.bordered)
                     .tint(p == .screen ? .accentColor : nil)
             }
@@ -152,13 +154,5 @@ struct WelcomeView: View {
     private func refresh() {
         for p in Permission.allCases { states[p] = p.granted }
         model.screenAccess = states[.screen] ?? false
-    }
-
-    private func relaunch() {
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        }
     }
 }

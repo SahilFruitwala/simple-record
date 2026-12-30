@@ -11,17 +11,16 @@ struct SimpleRecordApp: App {
     init() {
         // `SimpleRecord <command>` runs the command and exits here.
         CommandLineTool.runIfCommand()
-        _model = State(initialValue: AppModel())
+        let model = AppModel()
+        _model = State(initialValue: model)
+        AppDelegate.model = model
     }
 
     var body: some SwiftUI.Scene {
         Window("SimpleRecord", id: "main") {
             ContentView()
                 .environment(model)
-                .task {
-                    AppDelegate.model = model
-                    await model.launch()
-                }
+                .background(WindowReader { model.mainWindow = $0 })
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 760)
@@ -53,13 +52,18 @@ struct SimpleRecordApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set by the app so quitting can finish a recording first.
-    @MainActor static var model: AppModel?
+    static var model: AppModel?
+    private var quitting = false
 
+    /// Also asked when logging out, restarting or shutting down: macOS waits.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model = MainActor.assumeIsolated({ Self.model }),
-              MainActor.assumeIsolated({ model.status.recording || model.session.streaming }) else { return .terminateNow }
+        guard let model = Self.model, model.mustFinishBeforeQuitting else { return .terminateNow }
+        // Asked again while the files are finished: the answer is on its way.
+        guard !quitting else { return .terminateLater }
+        quitting = true
         Task { @MainActor in
             await model.prepareToQuit()
             sender.reply(toApplicationShouldTerminate: true)
@@ -70,12 +74,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        // Here and not in the window, which can be closed and opened again.
+        Task { @MainActor in await Self.model?.launch() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// The Dock icon: the floating controls count as a window for macOS, but
+    /// not for someone looking for SimpleRecord.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if sender.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) { return true }
+        guard hasVisibleWindows, let show = Self.model?.showMainWindow else { return true }
+        show()
+        return false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { Self.model?.noteQuit() }
+        Self.model?.noteQuit()
+    }
+}
+
+/// Tells which window a view is in.
+struct WindowReader: NSViewRepresentable {
+    let found: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> ReaderView { ReaderView(found: found) }
+    func updateNSView(_ view: ReaderView, context: Context) {}
+
+    final class ReaderView: NSView {
+        private let found: (NSWindow?) -> Void
+
+        init(found: @escaping (NSWindow?) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // Leaving a window says nothing about it being closed.
+            if let window { found(window) }
+        }
     }
 }
 
@@ -104,6 +145,7 @@ struct AppCommands: Commands {
             Divider()
             Button(model.status.recording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(model.finishing)
             Button(model.status.paused ? "Resume" : "Pause") { model.togglePause() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .disabled(!model.status.recording)
@@ -150,6 +192,7 @@ struct EditorRoot: View {
             }
         }
         .frame(minWidth: 900, minHeight: 600)
+        .respectsReduceMotion()
         .task {
             do { model = try EditorModel(files: ProjectFiles(url)) } catch { failure = error.localizedDescription }
         }
@@ -162,6 +205,7 @@ struct MenuBarContent: View {
 
     var body: some View {
         Button(model.status.recording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
+            .disabled(model.finishing)
         if model.status.recording {
             Button(model.status.paused ? "Resume" : "Pause") { model.togglePause() }
             if model.settings.microphone {
@@ -211,13 +255,7 @@ struct ContentView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .overlay(alignment: .top) {
-            if let e = model.error {
-                ErrorBanner(message: e) { withAnimation(.smooth) { model.error = nil } }
-                    .padding(.top, 10)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
+        .overlay(alignment: .top) { TopBanners().padding(.top, 10) }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: model.error)
         .onAppear {
             model.openProject = { url in openWindow(id: "editor", value: url) }
@@ -226,8 +264,88 @@ struct ContentView: View {
                 NSApp.activate()
             }
         }
-        .sheet(isPresented: $model.showWelcome) { WelcomeView().environment(model) }
+        .sheet(isPresented: $model.showWelcome) { WelcomeView().environment(model).respectsReduceMotion() }
         .preferredColorScheme(.dark)
+        .respectsReduceMotion()
+    }
+}
+
+/// Messages at the top of the window: what went wrong, and what was brought
+/// over from the earlier app.
+struct TopBanners: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let e = model.error {
+                ErrorBanner(message: e) { withAnimation(.smooth) { model.error = nil } }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if let i = model.imported {
+                ImportBanner(notCarried: i.notCarried) { withAnimation(.smooth) { model.imported = nil } }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+    }
+}
+
+/// Once, after taking over the earlier app's settings.
+struct ImportBanner: View {
+    let notCarried: [String]
+    let dismiss: () -> Void
+    @State private var showList = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true)
+            Text("Your settings from the earlier SimpleRecord are here.").lineLimit(2)
+            if !notCarried.isEmpty {
+                Button("What’s Different…") { showList = true }
+                    .popover(isPresented: $showList) { list }
+            }
+            CloseButton(label: "Dismiss", action: dismiss)
+        }
+        .bannerStyle()
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Not brought over").font(.headline)
+            ForEach(Array(notCarried.enumerated()), id: \.offset) { _, line in
+                Text(line).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("The earlier app keeps its own settings. Stream keys stay with it until you choose to use them, on the Live page.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(width: 340, alignment: .leading)
+    }
+}
+
+/// The small cross that closes a banner.
+struct CloseButton: View {
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark").frame(width: 20, height: 20).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+private extension View {
+    func bannerStyle() -> some View {
+        font(.callout)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
     }
 }
 
@@ -238,16 +356,12 @@ struct CrashBanner: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.bubble.fill").foregroundStyle(.orange)
+            Image(systemName: "exclamationmark.bubble.fill").foregroundStyle(.orange).accessibilityHidden(true)
             Text("SimpleRecord quit unexpectedly last time. Reporting it helps fix it.").lineLimit(2)
             Button("Save Report…", action: report)
-            Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(.secondary)
+            CloseButton(label: "Dismiss", action: dismiss)
         }
-        .font(.callout)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(.regularMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+        .bannerStyle()
     }
 }
 
@@ -257,15 +371,11 @@ struct ErrorBanner: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-            Text(message).lineLimit(2)
-            Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(.secondary)
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow).accessibilityHidden(true)
+            Text(message).lineLimit(3)
+            CloseButton(label: "Dismiss", action: dismiss)
         }
-        .font(.callout)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(.regularMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+        .bannerStyle()
     }
 }
 

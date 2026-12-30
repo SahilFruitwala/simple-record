@@ -30,9 +30,13 @@ final class GlobalHotkeys {
         }, 1, &spec, me, &handler)
     }
 
-    func register(_ keys: Hotkeys) {
+    /// Takes these shortcuts instead of the ones before (nil: none). Returns
+    /// the ones macOS refused, usually because another app has them.
+    func register(_ keys: Hotkeys?) -> [String] {
         refs.forEach { UnregisterEventHotKey($0) }
         refs.removeAll()
+        guard let keys else { return [] }
+        var refused: [String] = []
         for (action, key) in zip(Action.allCases, keys.all) {
             guard let key, key.isUsable else { continue }
             var mods: UInt32 = 0
@@ -45,13 +49,19 @@ final class GlobalHotkeys {
             if RegisterEventHotKey(UInt32(key.keyCode), mods, id, GetApplicationEventTarget(), 0, &ref) == noErr,
                let ref {
                 refs.append(ref)
+            } else {
+                refused.append(key.label)
             }
         }
+        return refused
     }
 }
 
 /// Records a shortcut: click, then press the keys.
 struct HotkeyField: View {
+    @Environment(AppModel.self) private var model
+    /// What the shortcut does, for VoiceOver.
+    let action: String
     @Binding var hotkey: Hotkey?
     @State private var listening = false
     @State private var monitor: Any?
@@ -67,11 +77,14 @@ struct HotkeyField: View {
             }
             .buttonStyle(.bordered)
             .tint(listening ? .accentColor : nil)
+            .accessibilityLabel("Shortcut for \(action)")
+            .accessibilityValue(listening ? "Type a shortcut" : hotkey?.label ?? "None")
             if hotkey != nil {
                 Button { hotkey = nil } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                     .help("Remove the shortcut")
+                    .accessibilityLabel("Remove the shortcut for \(action)")
             }
         }
         .onDisappear { stop() }
@@ -79,6 +92,8 @@ struct HotkeyField: View {
 
     private func start() {
         listening = true
+        // The current shortcuts would fire instead of being typed.
+        model.typingShortcut = true
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             if e.keyCode == UInt16(kVK_Escape) { stop(); return nil }
             let f = e.modifierFlags
@@ -95,7 +110,9 @@ struct HotkeyField: View {
     }
 
     private func stop() {
+        guard listening else { return }
         listening = false
+        model.typingShortcut = false
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
     }

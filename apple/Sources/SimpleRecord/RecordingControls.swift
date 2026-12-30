@@ -32,7 +32,7 @@ final class RecordingControlsPanel {
             p.hasShadow = true
             p.sharingType = .none
             p.isReleasedWhenClosed = false
-            let host = NSHostingView(rootView: RecordingControlsView().environment(model))
+            let host = NSHostingView(rootView: RecordingControlsView().environment(model).respectsReduceMotion())
             host.sizingOptions = [.intrinsicContentSize]
             p.contentView = host
             p.setContentSize(host.fittingSize)
@@ -73,6 +73,8 @@ struct RecordingControlsView: View {
             }
             .buttonStyle(.plain)
             .help("Stop recording")
+            .accessibilityLabel("Stop recording")
+            .accessibilityValue("\(model.status.paused ? "Paused" : "Recording"), \(Timecode.short(model.status.elapsed))")
 
             bar(model.micMuted ? "mic.slash.fill" : "mic.fill",
                 tint: model.micMuted ? .orange : nil,
@@ -90,8 +92,11 @@ struct RecordingControlsView: View {
                 .tint(.red)
                 .controlSize(.small)
                 .help("Stop and move this recording to the Trash")
+                .accessibilityLabel("Delete this recording")
                 .task {
-                    try? await Task.sleep(for: .seconds(3))
+                    // Longer with VoiceOver, which has to find and read it first.
+                    let secs = NSWorkspace.shared.isVoiceOverEnabled ? 15 : 3
+                    try? await Task.sleep(for: .seconds(secs))
                     confirmDelete = false
                 }
             } else {
@@ -121,5 +126,6 @@ struct RecordingControlsView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(help)
     }
 }

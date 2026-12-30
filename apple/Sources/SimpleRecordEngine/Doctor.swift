@@ -46,8 +46,9 @@ public enum Doctor {
         add("")
         add("Disk")
         let probe = FileManager.default.fileExists(atPath: outputFolder.path) ? outputFolder : outputFolder.deletingLastPathComponent()
-        if let v = try? probe.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
-           let free = v.volumeAvailableCapacityForImportantUsage {
+        if let v = try? probe.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey]),
+           // The first is zero on disks that aren't APFS.
+           let free = [v.volumeAvailableCapacityForImportantUsage, v.volumeAvailableCapacity.map(Int64.init)].compactMap({ $0 }).max() {
             add("  Free where recordings go: \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))"
                 + (v.volumeTotalCapacity.map { " of \(ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file))" } ?? ""))
         } else {
