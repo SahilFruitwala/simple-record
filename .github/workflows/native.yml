@@ -22,62 +22,6 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # Apple silicon runners are scarce; the Intel ones are a pool of their own,
-  # so compile errors and unit test failures show up without waiting for them.
-  intel:
-    name: Compile and unit tests (Intel)
-    runs-on: macos-15-intel
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: apple
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build
-        run: swift --version && swift build --build-tests
-      - name: Tests
-        run: swift test
-
-  intel-selftest:
-    name: Self-test (Intel)
-    runs-on: macos-15-intel
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: apple
-    steps:
-      - uses: actions/checkout@v4
-      # Homebrew has no ready-made ffmpeg for Intel and compiles it for over
-      # half an hour, so this takes a build of 6.0, checked by its hash.
-      - name: ffmpeg
-        timeout-minutes: 3
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP/bin"
-          for tool in ffmpeg ffprobe; do
-            curl -fsSL --retry 3 -o $tool.gz "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/$tool-darwin-x64.gz"
-          done
-          shasum -a 256 -c <<'SUMS'
-          a12354fce7eb62361473bbe10d53a1893695babd35869ec8e92e5dfea8d0440b  ffmpeg.gz
-          b75d816c5658bd417a2a05e174957963e2f9f85be3eb731b2a04467545a665dc  ffprobe.gz
-          SUMS
-          gunzip ffmpeg.gz ffprobe.gz
-          chmod +x ffmpeg ffprobe
-          ./ffmpeg -version | head -1 && ./ffprobe -version | head -1
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Build
-        run: swift build --product SimpleRecord
-      - name: Self-test (record, edit, export, check the sync)
-        timeout-minutes: 15
-        run: SIMPLERECORD="$(swift build --show-bin-path)/SimpleRecord" SELFTEST_DIR="$RUNNER_TEMP" scripts/selftest.sh
-      - name: Keep the self-test's logs and movies
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: selftest-intel
-          path: ${{ runner.temp }}/simplerecord-selftest
-          if-no-files-found: ignore
-          retention-days: 7
-
   native:
     name: Native app (Swift) build and tests (macOS)
     runs-on: macos-15
