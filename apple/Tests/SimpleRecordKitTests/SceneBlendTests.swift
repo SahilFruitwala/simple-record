@@ -154,12 +154,14 @@ final class TemplateTests: XCTestCase {
 
     func testSideBySideKeepsTheScreenShapeAndOrder() throws {
         let f = SceneTemplate.sideBySide.resolve(landscape)
-        let (s, c) = (try XCTUnwrap(f.screenLayer).rect, f.layers[1].rect)
+        let s = try XCTUnwrap(f.screenLayer).rect
+        let c = f.layers[1].rect
         XCTAssertEqual(s.aspect, 1.6, accuracy: 0.01)
         XCTAssertLessThan(s.x, c.x)
         XCTAssertEqual(s.h, c.h)
         let g = SceneTemplate.camScreen.resolve(landscape)
-        let (s2, c2) = (try XCTUnwrap(g.screenLayer).rect, g.layers[1].rect)
+        let s2 = try XCTUnwrap(g.screenLayer).rect
+        let c2 = g.layers[1].rect
         XCTAssertEqual(c2.x, s.x, "same outer edge")
         XCTAssertEqual(s2.maxX, c.maxX)
     }
