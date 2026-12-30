@@ -29,6 +29,7 @@ let package = Package(
             dependencies: ["SimpleRecordKit", "SimpleRecordEngine"]
         ),
         .testTarget(name: "SimpleRecordKitTests", dependencies: ["SimpleRecordKit"]),
+        .testTarget(name: "SimpleRecordEngineTests", dependencies: ["SimpleRecordEngine", "SimpleRecordKit"]),
     ],
     swiftLanguageModes: [.v5]
 )
