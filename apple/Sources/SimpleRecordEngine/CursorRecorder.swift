@@ -31,6 +31,10 @@ public final class CursorRecorder {
 
     public func start() {
         stop()
+        // Whatever was clicked before belongs to no recording.
+        clicks = 0
+        keys = 0
+        down = false
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseUp, .keyDown]
         if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] e in
             MainActor.assumeIsolated { self?.handle(e) }
