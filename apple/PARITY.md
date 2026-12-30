@@ -61,7 +61,7 @@ implemented and unit- or probe-tested; nothing here replaces trying both apps on
 
 | Feature | Rust | Effort to add | Matters for removal? |
 |---|---|---|---|
-| WHIP streaming | WebRTC via the str0m crate | Large: needs ICE, DTLS-SRTP, RTP and Opus | Only if you stream to WHIP endpoints |
+| WHIP streaming | WebRTC via the str0m crate | Large: needs ICE, DTLS-SRTP, RTP and Opus | Left out for now, by decision; can be added later |
 | RNNoise | nnnoiseless | Medium: vendor the C library and its model | Apple voice isolation (editor) covers most of it |
 | HDR recording | 10-bit HEVC or ProRes, BT.2020 PQ | Medium to large: 10-bit capture, writer and compositor | Only for HDR displays |
 | Own encode per destination | Each destination its own size and bitrate | Small to medium | Only if destinations need different sizes |
@@ -77,7 +77,7 @@ the first table).
 ## Before removing the Rust app
 
 1. Try both apps on a Mac for a normal session: record, edit, export, stream.
-2. Decide which "Still missing" rows must be done first (WHIP, RNNoise and HDR are
+2. Decide which "Still missing" rows must be done first (RNNoise and HDR are
    the large ones).
 3. Release from the Native release workflow (tag `native-v<version>`), then make it
    the main release workflow.
