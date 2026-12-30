@@ -6,11 +6,13 @@ on:
     paths:
       - "apple/**"
       - "support/**"
+      - "scripts/synccheck.py"
       - ".github/workflows/native.yml"
   pull_request:
     paths:
       - "apple/**"
       - "support/**"
+      - "scripts/synccheck.py"
       - ".github/workflows/native.yml"
   workflow_dispatch:
 
@@ -18,6 +20,7 @@ jobs:
   native:
     name: Native app (Swift) build and tests (macOS)
     runs-on: macos-15
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: apple
@@ -52,3 +55,17 @@ jobs:
           "$app" devices
           # Commands for the app fail cleanly when it isn't running.
           if "$app" stop; then echo "stop should fail with no app running"; exit 1; fi
+      # synccheck.py needs only Python's standard library, ffmpeg and ffprobe.
+      - name: ffmpeg
+        run: command -v ffmpeg && command -v ffprobe || brew install ffmpeg
+      - name: Self-test (record, edit, export, check the sync)
+        timeout-minutes: 15
+        run: SELFTEST_DIR="$RUNNER_TEMP" scripts/selftest.sh
+      - name: Keep the self-test's logs and movies
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest
+          path: ${{ runner.temp }}/simplerecord-selftest
+          if-no-files-found: ignore
+          retention-days: 7
