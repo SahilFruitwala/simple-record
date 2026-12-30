@@ -63,6 +63,13 @@ public enum SelfTest {
             return c
         }(),
         {
+            // More than AVAssetExportSession encodes at 60 fps.
+            var c = Case(name: "large-h264", summary: "a 16:10 screen exported as H.264 larger than 1440p")
+            c.source.screenSize = (2560, 1664)
+            c.codec = .h264
+            return c
+        }(),
+        {
             // By the last beep an uncorrected clock is 9.75 ms off.
             var c = Case(name: "drift", summary: "audio clock 1500 ppm fast")
             c.source.seconds = 6.8

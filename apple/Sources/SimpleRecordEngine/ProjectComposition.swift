@@ -373,6 +373,14 @@ public enum ProjectExporter {
         let longSide = options.codec == .h264 ? min(options.longSide, 4096) : options.longSide
         let size = ProjectComposition.renderSize(box.current.project, longSide: longSide)
         let comp = try await ProjectComposition.make(files: files, box: box, renderSize: size, frameRate: max(options.fps, 1))
+        let type: AVFileType = options.codec == .prores || options.container == .mov ? .mov : .mp4
+        if options.codec == .h264, LargeH264Exporter.isNeeded(size: size, fps: options.fps) {
+            try await WholeFile.write(to: url) { part in
+                try await LargeH264Exporter.export(comp, size: size, fps: options.fps, to: part, as: type, progress: progress)
+            }
+            progress(1)
+            return
+        }
         let preset: String
         switch options.codec {
         case .hevc: preset = AVAssetExportPresetHEVCHighestQuality
@@ -385,7 +393,6 @@ public enum ProjectExporter {
         session.videoComposition = comp.video
         session.audioMix = comp.audioMix
         session.audioTimePitchAlgorithm = .spectral
-        let type: AVFileType = options.codec == .prores || options.container == .mov ? .mov : .mp4
 
         let watcher = Task {
             for await state in session.states(updateInterval: 0.1) {

@@ -75,6 +75,38 @@ final class CompositionTests: XCTestCase {
         XCTAssertEqual(at.seconds, length.seconds, accuracy: 0.002)
     }
 
+    /// H.264 above 1440p is encoded without AVAssetExportSession: it has the
+    /// whole frame rate, and cancelling ends it and keeps the earlier file.
+    func testLargeH264KeepsItsFrameRateAndCanBeCancelled() async throws {
+        let files = ProjectFiles(folder)
+        try await movie(files.screen, frames: 60)
+        var project = EditProject(name: "Test", recording: RecordingInfo(fps: 30, duration: 2, screenWidth: 3840, screenHeight: 2160),
+                                  look: Look())
+        project.clips = [Clip(start: 0, end: 2)]
+        let box = ProjectRenderBox(ProjectRenderState(project: project, log: nil, cursors: nil, compositor: Compositor()))
+        let options = ProjectExporter.Options(longSide: 3840, fps: 60, codec: .h264, container: .mp4)
+        let url = folder.appendingPathComponent("large.mp4")
+
+        try Data("earlier".utf8).write(to: url)
+        let started = expectation(description: "started")
+        started.assertForOverFulfill = false
+        let task = Task {
+            try await ProjectExporter.export(files: files, box: box, options: options, to: url) { if $0 > 0 { started.fulfill() } }
+        }
+        await fulfillment(of: [started], timeout: 20)
+        task.cancel()
+        do { try await task.value; XCTFail("it went on") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertEqual(try Data(contentsOf: url), Data("earlier".utf8))
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains("unfinished") }
+        XCTAssertEqual(left, [])
+
+        try await ProjectExporter.export(files: files, box: box, options: options, to: url) { _ in }
+        let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)[0]
+        let (size, rate) = try await track.load(.naturalSize, .nominalFrameRate)
+        XCTAssertEqual(size, CGSize(width: 3840, height: 2160))
+        XCTAssertEqual(rate, 60, accuracy: 0.5)
+    }
+
     func testNothingLeftToPlayIsAnError() async throws {
         do {
             _ = try await composition(clips: [])
