@@ -2,8 +2,6 @@ import AppKit
 import SimpleRecordKit
 import SwiftUI
 
-/// Your own layers over the scene: add text, a picture or a colour block,
-/// then place, fade, round, hide, reorder or remove them.
 /// A camera or display that can be added as a layer.
 struct FeedChoice: Identifiable, Hashable {
     enum Kind: Hashable { case camera(String), display(UInt32) }
@@ -12,6 +10,8 @@ struct FeedChoice: Identifiable, Hashable {
     var id: String { "\(kind)" }
 }
 
+/// Your own layers over the scene: add text, a picture or a colour block,
+/// then place, fade, round, hide, reorder or remove them.
 struct OverlayControls: View {
     @Binding var overlays: [OverlayLayer]
     /// Cameras and displays to offer (only where they can be recorded).
@@ -26,10 +26,10 @@ struct OverlayControls: View {
                     .foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(overlays.indices.reversed(), id: \.self) { i in
-                row(i)
-                if selected == overlays[i].id {
-                    OverlayEditor(layer: $overlays[i])
+            ForEach(overlays.reversed()) { layer in
+                row(layer)
+                if selected == layer.id {
+                    OverlayEditor(layer: $overlays.item(layer))
                         .padding(.leading, 6)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -64,33 +64,26 @@ struct OverlayControls: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: overlays.map(\.id))
     }
 
-    private func row(_ i: Int) -> some View {
-        let layer = overlays[i]
+    private func row(_ layer: OverlayLayer) -> some View {
         let on = selected == layer.id
         return HStack(spacing: 8) {
-            Image(systemName: layer.symbol).frame(width: 16).foregroundStyle(.secondary)
-            Text(layer.label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            Button { overlays[i].hidden.toggle() } label: {
+            Button { selected = on ? nil : layer.id } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: layer.symbol).frame(width: 16).foregroundStyle(.secondary)
+                    Text(layer.label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(layer.hidden ? "\(layer.label), hidden" : layer.label)
+            .accessibilityHint(on ? "Closes its settings" : "Opens its settings")
+            .accessibilityAddTraits(on ? .isSelected : [])
+            Button { change(layer) { $0.hidden.toggle() } } label: {
                 Image(systemName: layer.hidden ? "eye.slash" : "eye")
             }
             .help(layer.hidden ? "Show" : "Hide")
-            Menu {
-                Button("Bring Forward") { move(i, by: 1) }.disabled(i == overlays.count - 1)
-                Button("Send Backward") { move(i, by: -1) }.disabled(i == 0)
-                Button("Duplicate") {
-                    var copy = overlays[i]
-                    copy.id = UUID()
-                    copy.x += 0.03; copy.y += 0.03
-                    overlays.insert(copy.normalized, at: i + 1)
-                }
-                Divider()
-                Button("Delete", role: .destructive) { overlays.remove(at: i) }
-            } label: {
-                Image(systemName: "ellipsis")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            .accessibilityLabel(layer.hidden ? "Show \(layer.label)" : "Hide \(layer.label)")
+            menu(layer)
         }
         .buttonStyle(.plain)
         .font(.callout)
@@ -98,8 +91,35 @@ struct OverlayControls: View {
         .frame(height: 28)
         .background(on ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.04),
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .contentShape(Rectangle())
-        .onTapGesture { selected = on ? nil : layer.id }
+    }
+
+    private func menu(_ layer: OverlayLayer) -> some View {
+        Menu {
+            Button("Bring Forward") { move(layer, by: 1) }.disabled(layer.id == overlays.last?.id)
+            Button("Send Backward") { move(layer, by: -1) }.disabled(layer.id == overlays.first?.id)
+            Button("Duplicate") { duplicate(layer) }
+            Divider()
+            Button("Delete", role: .destructive) { overlays.removeAll { $0.id == layer.id } }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("More for \(layer.label)")
+    }
+
+    private func change(_ layer: OverlayLayer, _ edit: (inout OverlayLayer) -> Void) {
+        guard let i = overlays.firstIndex(where: { $0.id == layer.id }) else { return }
+        edit(&overlays[i])
+    }
+
+    private func duplicate(_ layer: OverlayLayer) {
+        guard let i = overlays.firstIndex(where: { $0.id == layer.id }) else { return }
+        var copy = overlays[i]
+        copy.id = UUID()
+        copy.x += 0.03; copy.y += 0.03
+        overlays.insert(copy.normalized, at: i + 1)
     }
 
     private func add(_ layer: OverlayLayer) {
@@ -107,7 +127,8 @@ struct OverlayControls: View {
         selected = layer.id
     }
 
-    private func move(_ i: Int, by d: Int) {
+    private func move(_ layer: OverlayLayer, by d: Int) {
+        guard let i = overlays.firstIndex(where: { $0.id == layer.id }) else { return }
         let j = i + d
         guard overlays.indices.contains(j) else { return }
         overlays.swapAt(i, j)
@@ -179,6 +200,7 @@ struct OverlayEditor: View {
                     }
                     .buttonStyle(.plain)
                     .help(a.label)
+                    .accessibilityLabel(a.label)
                 }
             }
             LabeledSlider(title: "Left", value: clamped(\.x), range: 0...1, format: .percent)
@@ -196,7 +218,7 @@ struct OverlayEditor: View {
         HStack {
             Text("Colour").font(.callout)
             Spacer()
-            ColorPicker("", selection: Binding(get: { c }, set: set).color, supportsOpacity: false).labelsHidden()
+            ColorPicker("Colour", selection: Binding(get: { c }, set: set).color, supportsOpacity: false).labelsHidden()
         }
     }
 

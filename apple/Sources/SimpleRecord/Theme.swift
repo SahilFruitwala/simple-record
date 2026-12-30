@@ -22,6 +22,36 @@ enum Theme {
     static let inspectorWidth: CGFloat = 320
 }
 
+extension View {
+    /// Moves and fades happen at once with Reduce Motion on (set per window:
+    /// it covers every animation inside).
+    func respectsReduceMotion() -> some View { modifier(ReduceMotion()) }
+}
+
+private struct ReduceMotion: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.transaction { t in
+            guard reduceMotion else { return }
+            t.animation = nil
+            t.disablesAnimations = true
+        }
+    }
+}
+
+extension Binding {
+    /// An item of a list, found by its ID each time: SwiftUI may still ask
+    /// for a row's value after the item was deleted, which an index into the
+    /// list doesn't survive.
+    func item<Item: Identifiable>(_ item: Item) -> Binding<Item> where Value == [Item] {
+        Binding<Item>(get: { wrappedValue.first { $0.id == item.id } ?? item }, set: { new in
+            guard let i = wrappedValue.firstIndex(where: { $0.id == item.id }) else { return }
+            wrappedValue[i] = new
+        })
+    }
+}
+
 /// A row of icon tabs at the top of an inspector, with the name of the
 /// current one beside them.
 struct InspectorTabBar<Tab: Hashable & CaseIterable & Identifiable>: View where Tab.AllCases: RandomAccessCollection {

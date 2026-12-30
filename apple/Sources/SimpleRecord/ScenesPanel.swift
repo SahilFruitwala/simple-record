@@ -98,53 +98,93 @@ struct ScenesPanel: View {
                             .disabled(model.settings.scenes.isEmpty)
                     } label: { Image(systemName: "ellipsis.circle") }
                         .menuStyle(.borderlessButton).fixedSize()
+                        .accessibilityLabel("Import and export scenes")
                 }
                 .controlSize(.small)
             }
         }
     }
 
-    @ViewBuilder private func row(_ scene: SavedScene, index i: Int) -> some View {
+    private func row(_ scene: SavedScene, index i: Int) -> some View {
         let current = model.currentScene?.id == scene.id
-        HStack(spacing: 8) {
-            Circle().fill(current ? Theme.tally : Color.clear)
-                .overlay(Circle().strokeBorder(Theme.muted.opacity(current ? 0 : 0.5)))
-                .frame(width: 8, height: 8)
+        return Group {
             if renaming == scene.id {
-                TextField("Name", text: $name)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        model.settings.scenes[i].name = name.isEmpty ? scene.name : name
-                        renaming = nil
-                    }
+                HStack(spacing: 8) {
+                    dot(current)
+                    TextField("Name", text: $name)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            change(scene) { $0.name = name.isEmpty ? scene.name : name }
+                            renaming = nil
+                        }
+                }
+                .padding(.vertical, 6)
             } else {
-                Text(scene.name).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    Button { model.applyScene(scene.id) } label: {
+                        HStack(spacing: 8) {
+                            dot(current)
+                            Text(scene.name).lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(model.studio ? "Stage this scene in Next" : "Switch to this scene")
+                    .accessibilityAddTraits(current ? .isSelected : [])
+                    // The same as the right click, which the keyboard can't reach.
+                    Menu { actions(scene, index: i) } label: { Image(systemName: "ellipsis") }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .accessibilityLabel("More for \(scene.name)")
+                }
             }
         }
         .font(.system(size: Theme.body))
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
         .background(current ? Theme.wellHover : Theme.well, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .contentShape(Rectangle())
-        .onTapGesture { model.applyScene(scene.id) }
-        .help(model.studio ? "Stage this scene in Next" : "Switch to this scene")
-        .contextMenu {
-            Button("Rename") { name = scene.name; renaming = scene.id }
-            Button("Update to the Current Look") { model.settings.scenes[i].look = model.studio ? model.nextLook : model.settings.look }
-            Button("Duplicate") {
-                var copy = scene
-                copy.id = UUID()
-                copy.name = scene.name + " copy"
-                model.settings.scenes.insert(copy, at: i + 1)
-            }
-            Divider()
-            Button("Move Up") { model.settings.scenes.swapAt(i, i - 1) }.disabled(i == 0)
-            Button("Move Down") { model.settings.scenes.swapAt(i, i + 1) }.disabled(i == model.settings.scenes.count - 1)
-            Divider()
-            Button("Export…") { export([scene], name: scene.name) }
-            Button("Delete", role: .destructive) { model.settings.scenes.remove(at: i) }
+        .contextMenu { actions(scene, index: i) }
+    }
+
+    private func dot(_ current: Bool) -> some View {
+        Circle().fill(current ? Theme.tally : Color.clear)
+            .overlay(Circle().strokeBorder(Theme.muted.opacity(current ? 0 : 0.5)))
+            .frame(width: 8, height: 8)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func actions(_ scene: SavedScene, index i: Int) -> some View {
+        Button("Rename") { name = scene.name; renaming = scene.id }
+        Button("Update to the Current Look") {
+            change(scene) { $0.look = model.studio ? model.nextLook : model.settings.look }
         }
+        Button("Duplicate") { duplicate(scene) }
+        Divider()
+        Button("Move Up") { move(scene, by: -1) }.disabled(i == 0)
+        Button("Move Down") { move(scene, by: 1) }.disabled(i == model.settings.scenes.count - 1)
+        Divider()
+        Button("Export…") { export([scene], name: scene.name) }
+        Button("Delete", role: .destructive) { model.settings.scenes.removeAll { $0.id == scene.id } }
+    }
+
+    private func change(_ scene: SavedScene, _ edit: (inout SavedScene) -> Void) {
+        guard let i = model.settings.scenes.firstIndex(where: { $0.id == scene.id }) else { return }
+        var s = model.settings.scenes[i]
+        edit(&s)
+        model.settings.scenes[i] = s
+    }
+
+    private func duplicate(_ scene: SavedScene) {
+        guard let i = model.settings.scenes.firstIndex(where: { $0.id == scene.id }) else { return }
+        model.settings.scenes.insert(SavedScene(name: scene.name + " copy", look: scene.look), at: i + 1)
+    }
+
+    private func move(_ scene: SavedScene, by d: Int) {
+        guard let i = model.settings.scenes.firstIndex(where: { $0.id == scene.id }),
+              model.settings.scenes.indices.contains(i + d) else { return }
+        model.settings.scenes.swapAt(i, i + d)
     }
 
     private func export(_ scenes: [SavedScene], name: String) {

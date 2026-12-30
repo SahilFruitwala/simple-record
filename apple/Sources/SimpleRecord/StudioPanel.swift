@@ -22,7 +22,7 @@ struct StudioPanel: View {
             if model.studio {
                 HStack(spacing: 10) {
                     card("Live", model.settings.look, live: true)
-                    Image(systemName: "arrow.left").foregroundStyle(.secondary)
+                    Image(systemName: "arrow.left").foregroundStyle(.secondary).accessibilityHidden(true)
                     card("Next", model.nextLook, live: false)
                 }
                 HStack {
@@ -60,5 +60,8 @@ struct StudioPanel: View {
             Text(title).font(.caption2.weight(.semibold)).foregroundStyle(live ? Color.red.opacity(0.9) : .secondary)
         }
         .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title): \(look.scene.label)")
+        .accessibilityValue(live && model.status.recording ? "Recording" : "")
     }
 }

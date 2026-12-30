@@ -35,6 +35,8 @@ struct LookInspector: View {
                         if look.transition != .cut {
                             HStack {
                                 Slider(value: $look.transitionSeconds, in: 0.1...2, step: 0.05)
+                                    .accessibilityLabel("How long a switch takes")
+                                    .accessibilityValue("\(Int((look.transitionSeconds * 1000).rounded())) milliseconds")
                                 Text("\(Int((look.transitionSeconds * 1000).rounded())) ms")
                                     .monospacedDigit().foregroundStyle(.secondary).frame(width: 56, alignment: .trailing)
                             }
@@ -84,6 +86,7 @@ struct EmptyNote: View {
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: symbol).font(.system(size: 22, weight: .light)).foregroundStyle(Theme.muted)
+                .accessibilityHidden(true)
             Text(text).font(.system(size: Theme.body)).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
@@ -111,6 +114,7 @@ struct InspectorSection<Content: View>: View {
                 Text(title)
                     .font(.system(size: Theme.body, weight: .semibold))
                     .foregroundStyle(Theme.ink)
+                    .accessibilityAddTraits(.isHeader)
             }
             content
         }
@@ -154,6 +158,7 @@ struct SceneGallery: View {
                 }
                 .buttonStyle(.plain)
                 .help(scene.summary)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
@@ -243,6 +248,8 @@ struct CameraControls: View {
                         }
                         .buttonStyle(.plain)
                         .help(shape.label)
+                        .accessibilityLabel(shape.label)
+                        .accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }
                 PlacementPicker(place: $pip.place)
@@ -289,7 +296,7 @@ struct CameraEffectsControls: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    ColorPicker("", selection: $effects.keyColor.color, supportsOpacity: false).labelsHidden()
+                    ColorPicker("Key colour", selection: $effects.keyColor.color, supportsOpacity: false).labelsHidden()
                 }
                 LabeledSlider(title: "Similarity", value: $effects.similarity, range: 0...1, format: .percent)
                 LabeledSlider(title: "Smoothness", value: $effects.smoothness, range: 0...0.5, format: .percent)
@@ -350,6 +357,8 @@ struct StyleControls: View {
                     }
                     .buttonStyle(.plain)
                     .help(name)
+                    .accessibilityLabel(name)
+                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             BackgroundImagePicker(background: $background)
@@ -447,7 +456,10 @@ struct LabeledSlider: View {
                     .contentTransition(.numericText())
             }
             .font(.callout)
+            .accessibilityHidden(true)
             Slider(value: $value, in: range)
+                .accessibilityLabel(title)
+                .accessibilityValue(label)
         }
     }
 
@@ -474,7 +486,7 @@ extension Color {
 struct PlacementPicker: View {
     @Binding var place: Place
 
-    private let options: [(Place, String, String)] = [
+    static let options: [(Place, String, String)] = [
         (.corner(.topLeft), "arrow.up.left", "Top left"),
         (.edge(.top), "arrow.up.to.line", "Pinned to the top edge"),
         (.corner(.topRight), "arrow.up.right", "Top right"),
@@ -485,8 +497,8 @@ struct PlacementPicker: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            ForEach(options.indices, id: \.self) { i in
-                let (p, symbol, label) = options[i]
+            ForEach(Self.options.indices, id: \.self) { i in
+                let (p, symbol, label) = Self.options[i]
                 let on = place == p
                 Button {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { place = p }
@@ -498,6 +510,8 @@ struct PlacementPicker: View {
                 }
                 .buttonStyle(.plain)
                 .help(label)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
     }
@@ -524,6 +538,8 @@ struct DevicePicker: View {
                     }
                     .buttonStyle(.plain)
                     .help(d.label)
+                    .accessibilityLabel(d.label)
+                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
         }

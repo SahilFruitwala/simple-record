@@ -41,7 +41,7 @@ struct AnnouncePanel: View {
                 HStack {
                     Text("Accent").font(.callout)
                     Spacer()
-                    ColorPicker("", selection: $model.announcement.accent.color, supportsOpacity: false).labelsHidden()
+                    ColorPicker("Accent", selection: $model.announcement.accent.color, supportsOpacity: false).labelsHidden()
                 }
                 HStack {
                     Toggle(model.announcement.kind == .countdown ? "Count down from" : "Hide after",
@@ -51,9 +51,10 @@ struct AnnouncePanel: View {
                     Spacer()
                     if let secs = model.announcement.secs {
                         Text(Announcement.clock(secs)).monospacedDigit().foregroundStyle(Theme.muted)
-                        Stepper("", value: Binding(get: { secs }, set: { model.announcement.secs = max(1, $0) }),
+                        Stepper("Seconds", value: Binding(get: { secs }, set: { model.announcement.secs = max(1, $0) }),
                                 in: 1...3600, step: secs >= 60 ? 30 : 1)
                             .labelsHidden()
+                            .accessibilityValue(Announcement.clock(secs))
                     }
                 }
                 HStack {
