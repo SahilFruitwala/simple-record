@@ -48,12 +48,15 @@ extension ZoomView: Interpolatable {
 
 /// The pointer over a recording: where it is (smoothed by a spring), which
 /// image it shows, its clicks and whether it's idle.
+///
+/// Samples are placed by their own times: the recorder's timer skips some
+/// when the Mac is busy, so the n-th sample isn't at n / fps.
 public struct CursorTrack: Sendable {
     public let log: EventLog
     public let position: SampledTrack<Point>
     /// 1 while the pointer moves, fading to 0 when it rests.
     public let presence: SampledTrack<Double>
-    /// Seconds into the recording, and where.
+    /// Seconds into the recording, and where, in order.
     public let clicks: [(t: Double, at: Point)]
 
     /// Rest this long before the pointer fades out.
@@ -61,39 +64,45 @@ public struct CursorTrack: Sendable {
     /// A click ripple lasts this long.
     public static let rippleSecs = 0.55
 
+    /// The recorded position at times that only move forward, blended
+    /// between samples.
+    private struct Path {
+        let frames: [CursorSample]
+        var i = 0
+
+        mutating func point(at t: Double) -> Point {
+            guard !frames.isEmpty else { return .center }
+            while i + 1 < frames.count, frames[i + 1].t <= t { i += 1 }
+            let a = frames[i]
+            guard i + 1 < frames.count, t > a.t else { return a.point }
+            let b = frames[i + 1]
+            return .lerp(a.point, b.point, (t - a.t) / (b.t - a.t))
+        }
+    }
+
     public init(log: EventLog, style: CursorStyle, rate: Double = SampledTrack<Point>.defaultRate) {
         self.log = log
-        let frames = log.frames
-        let fps = Double(max(log.fps, 1))
-        let duration = Double(frames.count) / fps
+        let duration = log.duration
+        let start = log.frames.first?.point ?? .center
 
-        // Raw position at time t, blended between frames.
-        func raw(_ t: Double) -> Point {
-            guard !frames.isEmpty else { return .center }
-            let x = (t * fps).clamped(0, Double(frames.count - 1))
-            let i = Int(x)
-            let a = frames[i].point
-            guard i + 1 < frames.count else { return a }
-            return .lerp(a, frames[i + 1].point, x - Double(i))
-        }
-
-        let start = frames.first?.point ?? .center
+        var path = Path(frames: log.frames)
         var spring = SpringPoint(start, params: style.spring)
         let smoothing = style.smoothing > 0.01
         position = SampledTrack(duration: duration, rate: rate) { t, dt in
-            let p = raw(t)
+            let p = path.point(at: t)
             guard smoothing else { return p }
             spring.step(toward: p, dt)
             return spring.value
         }
 
         // Presence: last time the pointer moved, eased.
+        var moves = Path(frames: log.frames)
         var lastMove = 0.0
         var prev = start
         var fade = Spring(1, params: SpringParams(response: 0.5, dampingFraction: 1))
         let hide = style.hideWhenIdle
         presence = SampledTrack(duration: duration, rate: 60) { t, dt in
-            let p = raw(t)
+            let p = moves.point(at: t)
             if hypot(p.x - prev.x, p.y - prev.y) > 0.0005 { lastMove = t }
             prev = p
             fade.target = !hide || t - lastMove < Self.idleSecs ? 1 : 0
@@ -101,28 +110,39 @@ public struct CursorTrack: Sendable {
             return fade.value.clamped(0, 1)
         }
 
-        clicks = SmartZoom.clicks(frames, fps: log.fps).map { (t: $0.0, at: Point($0.1, $0.2)) }
+        clicks = SmartZoom.clicks(log.frames).map { (t: $0.0, at: Point($0.1, $0.2)) }
+    }
+
+    /// How many of `items`, sorted by `time`, are at or before `t`.
+    private static func count<T>(_ items: [T], upTo t: Double, _ time: (T) -> Double) -> Int {
+        var lo = 0, hi = items.count
+        while lo < hi {
+            let m = (lo + hi) / 2
+            if time(items[m]) <= t { lo = m + 1 } else { hi = m }
+        }
+        return lo
+    }
+
+    /// The newest sample at `t`.
+    private func sample(at t: Double) -> CursorSample? {
+        guard !log.frames.isEmpty else { return nil }
+        return log.frames[max(0, Self.count(log.frames, upTo: t) { $0.t } - 1)]
     }
 
     /// The image showing at `t`.
-    public func image(at t: Double) -> Int {
-        guard !log.frames.isEmpty else { return 0 }
-        let i = Int((t * Double(log.fps)).rounded(.down)).clamped(0, log.frames.count - 1)
-        return log.frames[i].cursor
-    }
+    public func image(at t: Double) -> Int { sample(at: t)?.cursor ?? 0 }
 
     /// Clicks whose ripple shows at `t`, with their age in seconds.
     public func ripples(at t: Double) -> [(age: Double, at: Point)] {
-        clicks.compactMap { c in
-            let age = t - c.t
-            return age >= 0 && age < Self.rippleSecs ? (age, c.at) : nil
+        var out: [(age: Double, at: Point)] = []
+        var i = Self.count(clicks, upTo: t) { $0.t }
+        while i > 0, t - clicks[i - 1].t < Self.rippleSecs {
+            i -= 1
+            out.append((age: t - clicks[i].t, at: clicks[i].at))
         }
+        return out.reversed()
     }
 
     /// The pointer is pressed at `t` (it shrinks a little).
-    public func isDown(at t: Double) -> Bool {
-        guard !log.frames.isEmpty else { return false }
-        let i = Int((t * Double(log.fps)).rounded(.down)).clamped(0, log.frames.count - 1)
-        return log.frames[i].down
-    }
+    public func isDown(at t: Double) -> Bool { sample(at: t)?.down ?? false }
 }
