@@ -19,6 +19,20 @@ public struct BlurRegion: Codable, Hashable, Identifiable, Sendable {
         self.start = start; self.end = end; self.x = x; self.y = y; self.width = width; self.height = height
     }
 
+    enum CodingKeys: String, CodingKey { case id, start, end, x, y, width, height, strength }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decode(.id, or: UUID())
+        start = try c.decode(Double.self, forKey: .start)
+        end = try c.decode(Double.self, forKey: .end)
+        x = try c.decode(Double.self, forKey: .x)
+        y = try c.decode(Double.self, forKey: .y)
+        width = try c.decode(Double.self, forKey: .width)
+        height = try c.decode(Double.self, forKey: .height)
+        strength = c.decode(.strength, or: 0.7)
+    }
+
     public func covers(_ s: Double) -> Bool { s >= start && s < end }
 
     public var normalized: BlurRegion {
@@ -43,6 +57,16 @@ public struct Caption: Codable, Hashable, Identifiable, Sendable {
     public init(start: Double, end: Double, text: String) {
         self.start = start; self.end = end; self.text = text
     }
+
+    enum CodingKeys: String, CodingKey { case id, start, end, text }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decode(.id, or: UUID())
+        start = try c.decode(Double.self, forKey: .start)
+        end = try c.decode(Double.self, forKey: .end)
+        text = c.decode(.text, or: "")
+    }
 }
 
 /// How captions are drawn.
@@ -57,6 +81,18 @@ public struct CaptionStyle: Codable, Hashable, Sendable {
     public var band = 0.55
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey { case show, size, lift, color, band }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = CaptionStyle()
+        show = c.decode(.show, or: d.show)
+        size = c.decode(.size, or: d.size)
+        lift = c.decode(.lift, or: d.lift)
+        color = c.decode(.color, or: d.color)
+        band = c.decode(.band, or: d.band)
+    }
 }
 
 /// A word with its time, as speech recognition hands it back.
@@ -65,6 +101,14 @@ public struct TimedWord: Hashable, Sendable {
     public var start: Double
     public var end: Double
     public init(_ text: String, start: Double, end: Double) { self.text = text; self.start = start; self.end = end }
+
+    /// `heard` with the words of a newer result, which replaces it from
+    /// where it begins: recognition starts afresh after a pause, so its last
+    /// result may hold only the last phrase.
+    public static func merging(_ heard: [TimedWord], with newer: [TimedWord]) -> [TimedWord] {
+        guard let first = newer.first else { return heard }
+        return heard.filter { $0.start < first.start - 0.01 } + newer
+    }
 }
 
 extension Caption {
@@ -110,6 +154,16 @@ public struct MusicTrack: Codable, Hashable, Sendable {
 
     public init(path: String) { self.path = path }
 
+    enum CodingKeys: String, CodingKey { case path, volume, loop, fadeOut }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        volume = c.decode(.volume, or: 0.25)
+        loop = c.decode(.loop, or: true)
+        fadeOut = c.decode(.fadeOut, or: 2)
+    }
+
     public var name: String { URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent }
 }
 
@@ -118,6 +172,29 @@ extension EditProject {
     public func caption(at s: Double) -> Caption? {
         guard captionStyle.show else { return nil }
         return captions.first { s >= $0.start && s < $0.end }
+    }
+
+    /// The captions as SubRip subtitles for the edited video: what was cut
+    /// is left out and the rest is timed in the output.
+    public func subRip() -> String {
+        func stamp(_ s: Double) -> String {
+            let ms = Int((s * 1000).rounded())
+            return String(format: "%02d:%02d:%02d,%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+        }
+        var lines: [(start: Double, end: Double, text: String)] = []
+        for c in captions.sorted(by: { $0.start < $1.start }) {
+            let text = c.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, let span = outputSpan(from: c.start, to: c.end) else { continue }
+            lines.append((span.start, span.end, text))
+        }
+        var out = ""
+        for (i, l) in lines.enumerated() {
+            // Long enough to read, but never over the next line.
+            var end = max(l.end, l.start + 0.3)
+            if i + 1 < lines.count { end = max(l.end, min(end, lines[i + 1].start)) }
+            out += "\(i + 1)\n\(stamp(l.start)) --> \(stamp(end))\n\(l.text)\n\n"
+        }
+        return out
     }
 
     /// Blur regions on screen at recording time `s`.
@@ -142,5 +219,19 @@ extension Frame {
         f.layers.append(Placed(key: "caption-text", content: .text(caption.text, color: style.color), rect: textRect,
                                fit: .contain))
         return f
+    }
+}
+
+/// Frame times of a GIF, which counts in whole hundredths of a second: the
+/// remainder is spread over the frames, so 15 fps doesn't run 5% fast.
+public enum GIFTiming {
+    /// Browsers play delays under 2 hundredths at a tenth of a second.
+    public static let rates = 1...50
+
+    /// How long frame `i` shows, in hundredths of a second.
+    public static func delay(_ i: Int, fps: Int) -> Int {
+        let fps = fps.clamped(rates.lowerBound, rates.upperBound)
+        func at(_ n: Int) -> Int { (n * 100 + fps / 2) / fps }
+        return at(i + 1) - at(i)
     }
 }

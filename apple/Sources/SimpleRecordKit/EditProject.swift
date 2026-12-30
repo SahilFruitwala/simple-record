@@ -13,6 +13,16 @@ public struct Clip: Codable, Hashable, Identifiable, Sendable {
         self.start = start; self.end = end; self.speed = speed
     }
 
+    enum CodingKeys: String, CodingKey { case id, start, end, speed }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decode(.id, or: UUID())
+        start = try c.decode(Double.self, forKey: .start)
+        end = try c.decode(Double.self, forKey: .end)
+        speed = c.decode(.speed, or: 1)
+    }
+
     public var sourceDuration: Double { max(0, end - start) }
     public var duration: Double { sourceDuration / max(speed, 0.01) }
 
@@ -61,6 +71,17 @@ public struct AudioEdit: Codable, Hashable, Sendable {
     public var music: MusicTrack?
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey { case systemVolume, micVolume, enhanceMic, music }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AudioEdit()
+        systemVolume = c.decode(.systemVolume, or: d.systemVolume)
+        micVolume = c.decode(.micVolume, or: d.micVolume)
+        enhanceMic = c.decode(.enhanceMic, or: d.enhanceMic)
+        music = c.decode(.music, or: nil)
+    }
 }
 
 /// A recording and everything done to it: the look, the zooms and the cuts.
@@ -100,16 +121,30 @@ public struct EditProject: Codable, Hashable, Sendable {
         version = c.decode(.version, or: 1)
         name = c.decode(.name, or: "Recording")
         recording = try c.decode(RecordingInfo.self, forKey: .recording)
+        recording.fps = max(1, recording.fps)
         look = c.decode(.look, or: Look())
-        zooms = c.decode(.zooms, or: [])
-        clips = c.decode(.clips, or: [Clip(start: 0, end: recording.duration)])
+        zooms = c.decodeEach(.zooms)
+        clips = Self.playable(c.decodeEach(.clips), duration: recording.duration)
         audio = c.decode(.audio, or: AudioEdit())
-        sceneChanges = c.decode(.sceneChanges, or: [])
-        blurRegions = c.decode(.blurRegions, or: [])
-        captions = c.decode(.captions, or: [])
+        // The last switch at or before a time wins, so they must be in order.
+        sceneChanges = c.decodeEach(.sceneChanges).sorted { (a: SceneChange, b: SceneChange) in a.time < b.time }
+        blurRegions = c.decodeEach(.blurRegions)
+        captions = c.decodeEach(.captions)
         captionStyle = c.decode(.captionStyle, or: CaptionStyle())
-        announcements = c.decode(.announcements, or: [])
-        if clips.isEmpty { clips = [Clip(start: 0, end: recording.duration)] }
+        announcements = c.decodeEach(.announcements)
+    }
+
+    /// `clips` as playback needs them: in order, not overlapping, inside the
+    /// recording and at a speed it can play. The whole recording if none is.
+    static func playable(_ clips: [Clip], duration: Double) -> [Clip] {
+        var out: [Clip] = []
+        for var c in clips.sorted(by: { $0.start < $1.start }) {
+            c.start = max(c.start, out.last?.end ?? 0)
+            c.end = min(c.end, duration)
+            c.speed = c.speed.clamped(Clip.speeds.lowerBound, Clip.speeds.upperBound)
+            if c.end > c.start { out.append(c) }
+        }
+        return out.isEmpty ? [Clip(start: 0, end: duration)] : out
     }
 
     // MARK: Time
@@ -144,6 +179,41 @@ public struct EditProject: Codable, Hashable, Sendable {
         return nil
     }
 
+    /// Whether the edit shows recording time `s`.
+    public func keeps(_ s: Double) -> Bool {
+        clips.contains { s >= $0.start && s < $0.end }
+    }
+
+    /// Where the kept parts of recording time `a` to `b` fall in the output,
+    /// from the first to the last; nil when all of it was cut.
+    public func outputSpan(from a: Double, to b: Double) -> (start: Double, end: Double)? {
+        var at = 0.0
+        var span: (start: Double, end: Double)?
+        for c in clips {
+            let lo = max(a, c.start), hi = min(b, c.end)
+            if hi > lo {
+                span = (start: span?.start ?? at + (lo - c.start) / c.speed, end: at + (hi - c.start) / c.speed)
+            }
+            at += c.duration
+        }
+        return span
+    }
+
+    /// Recording time `s` moved by `d` seconds of the output: the drag of a
+    /// handle on the timeline, across cuts and at each clip's speed.
+    public func recordingTime(_ s: Double, movedBy d: Double) -> Double {
+        guard d != 0 else { return s }
+        var at = 0.0
+        for c in clips {
+            // Inside this clip, or in the cut before it.
+            if s <= c.end {
+                return sourceTime(at: (at + max(0, s - c.start) / c.speed + d).clamped(0, duration))
+            }
+            at += c.duration
+        }
+        return sourceTime(at: (at + d).clamped(0, duration))
+    }
+
     // MARK: Edits
 
     /// Splits the clip at output time `t` in two.
@@ -152,7 +222,7 @@ public struct EditProject: Codable, Hashable, Sendable {
         let (i, start) = (hit.index, hit.outputStart)
         let s = sourceTime(at: t)
         let c = clips[i]
-        guard s - c.start > 0.05, c.end - s > 0.05, t > start else { return }
+        guard s - c.start >= Self.minClip, c.end - s >= Self.minClip, t > start else { return }
         var a = c, b = c
         a.end = s
         b.id = UUID()
@@ -165,7 +235,7 @@ public struct EditProject: Codable, Hashable, Sendable {
         clips.removeAll { $0.id == id }
     }
 
-    /// The shortest clip a trim leaves.
+    /// The shortest clip a trim or a split leaves.
     public static let minClip = 0.1
 
     /// Moves a clip's edges in the recording (`start`/`end` in recording
@@ -175,8 +245,9 @@ public struct EditProject: Codable, Hashable, Sendable {
         let lo = i > 0 ? clips[i - 1].end : 0
         let hi = i + 1 < clips.count ? clips[i + 1].start : recording.duration
         var c = clips[i]
-        if let start { c.start = start.clamped(lo, c.end - Self.minClip) }
-        if let end { c.end = end.clamped(c.start + Self.minClip, hi) }
+        // A clip already shorter than `minClip` still stays off its neighbours.
+        if let start { c.start = start.clamped(lo, max(lo, c.end - Self.minClip)) }
+        if let end { c.end = end.clamped(min(hi, c.start + Self.minClip), hi) }
         clips[i] = c
     }
 

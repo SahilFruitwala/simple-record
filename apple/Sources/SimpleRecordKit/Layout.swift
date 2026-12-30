@@ -272,6 +272,26 @@ extension KeyedDecodingContainer {
     public func decode<T: Decodable>(_ key: Key, or fallback: @autoclosure () -> T) -> T {
         (try? decodeIfPresent(T.self, forKey: key)) ?? fallback()
     }
+
+    /// The readable elements of the list at `key`: one bad entry doesn't
+    /// lose the rest.
+    public func decodeEach<T: Decodable>(_ key: Key) -> [T] {
+        guard var list = try? nestedUnkeyedContainer(forKey: key) else { return [] }
+        var out: [T] = []
+        while !list.isAtEnd {
+            if let v = try? list.decode(T.self) {
+                out.append(v)
+            } else if (try? list.decode(Skipped.self)) == nil {
+                break
+            }
+        }
+        return out
+    }
+}
+
+/// Decodes from anything, to step over an entry that can't be read.
+private struct Skipped: Decodable {
+    init(from decoder: Decoder) throws {}
 }
 
 /// The camera overlay of the picture-in-picture scenes.
@@ -389,6 +409,20 @@ public struct Background: Codable, Hashable, Sendable {
 
     public init(top: RGB, bottom: RGB, inset: Double = 0, imagePath: String? = nil, blur: Double = 0) {
         self.top = top; self.bottom = bottom; self.inset = inset; self.imagePath = imagePath; self.blur = blur
+    }
+
+    enum CodingKeys: String, CodingKey { case top, bottom, corner, shadow, inset, imagePath, blur }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        top = try c.decode(RGB.self, forKey: .top)
+        bottom = try c.decode(RGB.self, forKey: .bottom)
+        let d = Background(top: top, bottom: bottom)
+        corner = c.decode(.corner, or: d.corner)
+        shadow = c.decode(.shadow, or: d.shadow)
+        inset = c.decode(.inset, or: d.inset)
+        imagePath = c.decode(.imagePath, or: nil)
+        blur = c.decode(.blur, or: d.blur)
     }
 
     public static let defaultInset = 0.05

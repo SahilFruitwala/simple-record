@@ -61,7 +61,8 @@ public struct Announcement: Codable, Hashable, Sendable {
         subtitle = c.decode(.subtitle, or: d.subtitle)
         image = c.decode(.image, or: d.image)
         accent = c.decode(.accent, or: d.accent)
-        secs = c.decode(.secs, or: d.secs)
+        // No key is how "until hidden" is saved, not a missing setting.
+        secs = try? c.decodeIfPresent(Double.self, forKey: .secs)
     }
 
     var hasImage: Bool { kind == .image && !image.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -201,6 +202,16 @@ public struct ShownAnnouncement: Codable, Hashable, Identifiable, Sendable {
 
     public init(announcement: Announcement, start: Double, hideAt: Double? = nil) {
         self.announcement = announcement; self.start = start; self.hideAt = hideAt
+    }
+
+    enum CodingKeys: String, CodingKey { case id, announcement, start, hideAt }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decode(.id, or: UUID())
+        announcement = try c.decode(Announcement.self, forKey: .announcement)
+        start = try c.decode(Double.self, forKey: .start)
+        hideAt = try? c.decodeIfPresent(Double.self, forKey: .hideAt)
     }
 
     /// Its layers at recording time `s`, if it's up.

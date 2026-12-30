@@ -44,6 +44,22 @@ public struct OverlayLayer: Codable, Hashable, Identifiable, Sendable {
         self.kind = kind; self.x = x; self.y = y; self.width = width; self.height = height
     }
 
+    enum CodingKeys: String, CodingKey { case id, kind, x, y, width, height, opacity, roundness, shadow, hidden }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decode(.id, or: UUID())
+        kind = try c.decode(Kind.self, forKey: .kind)
+        x = try c.decode(Double.self, forKey: .x)
+        y = try c.decode(Double.self, forKey: .y)
+        width = try c.decode(Double.self, forKey: .width)
+        height = try c.decode(Double.self, forKey: .height)
+        opacity = c.decode(.opacity, or: 1)
+        roundness = c.decode(.roundness, or: 0)
+        shadow = c.decode(.shadow, or: 0)
+        hidden = c.decode(.hidden, or: false)
+    }
+
     public var label: String {
         switch kind {
         case .image(let path), .video(let path): URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
