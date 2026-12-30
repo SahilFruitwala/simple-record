@@ -17,7 +17,13 @@ public struct ReplayRing<V, A> {
     public private(set) var audio: [(RingTiming, A)] = []
     public private(set) var bytes = 0
 
-    public init(seconds: Double) { self.seconds = seconds }
+    /// How much audio before the first frame is kept, for a decoder's warm-up.
+    private let audioLead: Double
+
+    public init(seconds: Double, audioLead: Double = 0.05) {
+        self.seconds = seconds
+        self.audioLead = audioLead
+    }
 
     public mutating func add(video v: V, _ t: RingTiming) {
         // Wait for a keyframe to start.
@@ -28,7 +34,9 @@ public struct ReplayRing<V, A> {
     }
 
     public mutating func add(audio a: A, _ t: RingTiming) {
-        guard let first = video.first?.0.pts, t.pts >= first - 0.1 else { return }
+        // Without new video nothing is trimmed, so stop at a whole window's worth.
+        guard let first = video.first?.0.pts, let last = video.last?.0.pts,
+              t.pts >= first - audioLead, t.pts <= last + max(seconds, 1) else { return }
         audio.append((t, a))
         bytes += t.size
     }
@@ -45,7 +53,7 @@ public struct ReplayRing<V, A> {
             video.removeFirst(next)
         }
         let start = video.first?.0.pts ?? last
-        let drop = audio.prefix { $0.0.pts < start - 0.05 }.count
+        let drop = audio.prefix { $0.0.pts < start - audioLead }.count
         for p in audio.prefix(drop) { bytes -= p.0.size }
         audio.removeFirst(drop)
     }

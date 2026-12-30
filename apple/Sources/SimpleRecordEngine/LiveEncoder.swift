@@ -9,63 +9,138 @@ import VideoToolbox
 final class LiveEncoder: @unchecked Sendable {
     let width: Int
     let height: Int
+    let fps: Int
+    /// The bitrate asked for; `current` may be lower.
     let bitrate: Int
     let keyframe: Double
-    /// The bitrate now (lowered from `bitrate` while the network is slow).
-    private(set) var current: Int
-    private var session: VTCompressionSession?
-    /// Each encoded frame (on a VideoToolbox thread).
-    var onSample: ((CMSampleBuffer) -> Void)?
+    /// Each encoded frame, in order (on a VideoToolbox thread).
+    private let onSample: @Sendable (CMSampleBuffer) -> Void
 
-    init(width: Int, height: Int, fps: Int, bitrate: Int, keyframeSeconds: Double = 2) throws {
+    private let lock = NSLock()
+    private var session: VTCompressionSession?
+    private var rate: Int
+    /// The encoder took a constant bitrate (else an average with a cap).
+    private let constant: Bool
+    private var wantKeyframe = true
+    /// The last frame, repeated where none was composed in time.
+    private var last: CVPixelBuffer?
+    /// Errors in a row. A lock of its own: the encoder may report from
+    /// inside `encode`.
+    private let errorLock = NSLock()
+    private var errors = 0
+
+    init(width: Int, height: Int, fps: Int, bitrate: Int, keyframeSeconds: Double = 2,
+         onSample: @escaping @Sendable (CMSampleBuffer) -> Void) throws {
         self.width = width
         self.height = height
+        self.fps = fps
         self.bitrate = bitrate
         self.keyframe = keyframeSeconds
-        current = bitrate
-        var s: VTCompressionSession?
-        let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
+        self.onSample = onSample
+        rate = bitrate
+        var made: VTCompressionSession?
+        let spec = [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true] as CFDictionary
         let status = VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
                                                 codecType: kCMVideoCodecType_H264, encoderSpecification: spec,
                                                 imageBufferAttributes: nil, compressedDataAllocator: nil,
-                                                outputCallback: nil, refcon: nil, compressionSessionOut: &s)
-        guard status == noErr, let s else { throw EngineError("Can't start the live encoder (\(status))") }
-        func set(_ k: CFString, _ v: Any) { VTSessionSetProperty(s, key: k, value: v as CFTypeRef) }
-        set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue!)
-        set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel)
-        set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse!)
-        set(kVTCompressionPropertyKey_AverageBitRate, bitrate)
-        // Near-constant bitrate, as streaming services want: cap each second at 1.5x.
-        set(kVTCompressionPropertyKey_DataRateLimits, [bitrate / 8 * 3 / 2, 1] as CFArray)
-        set(kVTCompressionPropertyKey_ExpectedFrameRate, fps)
-        set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, keyframeSeconds)
-        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, Int(Double(fps) * keyframeSeconds))
+                                                outputCallback: nil, refcon: nil, compressionSessionOut: &made)
+        guard status == noErr, let s = made else { throw EngineError("Can't start the live encoder (\(status))") }
+        Self.set(s, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue!)
+        Self.set(s, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel)
+        Self.set(s, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse!)
+        Self.set(s, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanFalse!)
+        Self.set(s, kVTCompressionPropertyKey_MaximizePowerEfficiency, kCFBooleanFalse!)
+        // Said in the bitstream, so players and services don't guess.
+        Self.set(s, kVTCompressionPropertyKey_ColorPrimaries, kCMFormatDescriptionColorPrimaries_ITU_R_709_2)
+        Self.set(s, kVTCompressionPropertyKey_TransferFunction, kCMFormatDescriptionTransferFunction_ITU_R_709_2)
+        Self.set(s, kVTCompressionPropertyKey_YCbCrMatrix, kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2)
+        Self.set(s, kVTCompressionPropertyKey_ExpectedFrameRate, fps)
+        Self.set(s, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, keyframeSeconds)
+        Self.set(s, kVTCompressionPropertyKey_MaxKeyFrameInterval, Int((Double(fps) * keyframeSeconds).rounded()))
+        // Constant bitrate is what streaming services want.
+        constant = Self.set(s, kVTCompressionPropertyKey_ConstantBitRate, bitrate) == noErr
+        if !constant { _ = Self.setAverage(s, bitrate) }
         VTCompressionSessionPrepareToEncodeFrames(s)
         session = s
     }
 
-    /// Changes the bitrate without restarting the encode.
-    func setBitrate(_ b: Int) {
-        guard let session, b != current else { return }
-        current = b
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: b as CFTypeRef)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: [b / 8 * 3 / 2, 1] as CFArray)
+    @discardableResult
+    private static func set(_ s: VTCompressionSession, _ key: CFString, _ value: Any) -> OSStatus {
+        VTSessionSetProperty(s, key: key, value: value as CFTypeRef)
     }
 
-    func encode(_ pb: CVPixelBuffer, at time: CMTime) {
-        guard let session else { return }
-        VTCompressionSessionEncodeFrame(session, imageBuffer: pb, presentationTimeStamp: time, duration: .invalid,
-                                        frameProperties: nil, infoFlagsOut: nil) { [weak self] status, _, sb in
-            guard status == noErr, let sb else { return }
-            self?.onSample?(sb)
+    /// An average bitrate with each second capped at 1.5x.
+    private static func setAverage(_ s: VTCompressionSession, _ b: Int) -> Bool {
+        let ok = set(s, kVTCompressionPropertyKey_AverageBitRate, b) == noErr
+        set(s, kVTCompressionPropertyKey_DataRateLimits, [b / 8 * 3 / 2, 1] as CFArray)
+        return ok
+    }
+
+    /// The bitrate now (lowered from `bitrate` while the network is slow).
+    var current: Int { lock.withLock { rate } }
+
+    /// The encoder keeps failing (its hardware session was lost): make a new one.
+    var failed: Bool { errorLock.withLock { errors >= 5 } }
+
+    private func note(_ status: OSStatus) {
+        errorLock.withLock { errors = status == noErr ? 0 : errors + 1 }
+    }
+
+    /// Changes the bitrate without restarting the encode.
+    func setBitrate(_ b: Int) {
+        lock.withLock {
+            guard let session, b != rate else { return }
+            let ok = constant ? Self.set(session, kVTCompressionPropertyKey_ConstantBitRate, b) == noErr
+                : Self.setAverage(session, b)
+            if ok { rate = b }
         }
     }
 
+    /// Makes the next frame a keyframe (an output just connected).
+    func forceKeyframe() { lock.withLock { wantKeyframe = true } }
+
+    /// Encodes a frame shown at host time `time`, first repeating the last
+    /// one at the `missed` times before it.
+    func encode(_ pb: CVPixelBuffer, at time: Double, missed: [Double] = []) {
+        CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        lock.withLock {
+            guard let session else { return }
+            if let last { for t in missed { submit(last, at: t, to: session) } }
+            submit(pb, at: time, to: session)
+            last = pb
+        }
+    }
+
+    private func submit(_ pb: CVPixelBuffer, at time: Double, to session: VTCompressionSession) {
+        var options: CFDictionary?
+        if wantKeyframe { options = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary }
+        wantKeyframe = false
+        // Held until the encoder is done with it: the pool gives a buffer
+        // out again as soon as nobody holds it.
+        let frame = Unchecked(pb)
+        let deliver = onSample
+        let status = VTCompressionSessionEncodeFrame(
+            session, imageBuffer: pb, presentationTimeStamp: CMTime(value: CMTimeValue((time * 60000).rounded()), timescale: 60000),
+            duration: CMTime(value: CMTimeValue(60000 / max(fps, 1)), timescale: 60000),
+            frameProperties: options, infoFlagsOut: nil) { [weak self] status, _, sb in
+            withExtendedLifetime(frame) {}
+            self?.note(status)
+            if status == noErr, let sb { deliver(sb) }
+        }
+        if status != noErr { note(status) }
+    }
+
+    /// Delivers what is still being encoded and ends the encode.
     func stop() {
-        guard let session else { return }
-        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
-        VTCompressionSessionInvalidate(session)
-        self.session = nil
+        lock.withLock {
+            guard let session else { return }
+            VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(session)
+            self.session = nil
+            last = nil
+        }
     }
 
     deinit { stop() }
