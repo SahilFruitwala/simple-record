@@ -33,8 +33,37 @@ public struct CursorStyle: Codable, Hashable, Sendable {
 
     public init() {}
 
+    enum CodingKeys: String, CodingKey {
+        case visible, size, smoothing, clickRipple, hideWhenIdle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = CursorStyle()
+        visible = c.decode(.visible, or: d.visible)
+        size = c.decode(.size, or: d.size)
+        smoothing = c.decode(.smoothing, or: d.smoothing)
+        clickRipple = c.decode(.clickRipple, or: d.clickRipple)
+        hideWhenIdle = c.decode(.hideWhenIdle, or: d.hideWhenIdle)
+    }
+
     public var spring: SpringParams {
         SpringParams(response: 0.02 + 0.28 * smoothing.clamped(0, 1), dampingFraction: 1)
+    }
+}
+
+/// An item of a saved list, or nil when it can't be read.
+private struct Readable<Item: Decodable>: Decodable {
+    let item: Item?
+    init(from decoder: Decoder) throws { item = try? Item(from: decoder) }
+}
+
+extension KeyedDecodingContainer {
+    /// The list for `key` without the items that can't be read: one bad
+    /// scene must not take the others with it.
+    func decodeList<Item: Decodable>(_ key: Key) -> [Item] {
+        let all: [Readable<Item>] = decode(key, or: [])
+        return all.compactMap(\.item)
     }
 }
 
@@ -81,7 +110,7 @@ public struct Look: Codable, Hashable, Sendable {
         cursor = c.decode(.cursor, or: d.cursor)
         zoomLevel = c.decode(.zoomLevel, or: d.zoomLevel)
         shutterAngle = c.decode(.shutterAngle, or: d.shutterAngle)
-        overlays = c.decode(.overlays, or: [])
+        overlays = c.decodeList(.overlays)
         device = c.decode(.device, or: .none)
         transition = c.decode(.transition, or: .move)
         transitionSeconds = c.decode(.transitionSeconds, or: 0.5)
@@ -232,13 +261,23 @@ public struct Arrangement: Codable, Hashable, Sendable {
 
 /// A look saved under a name, to switch to while recording or streaming.
 public struct SavedScene: Codable, Hashable, Identifiable, Sendable {
-    public var id = UUID()
+    public var id: UUID
     public var name: String
     public var look: Look
 
-    public init(name: String, look: Look) {
+    public init(id: UUID = UUID(), name: String, look: Look) {
+        self.id = id
         self.name = name
         self.look = look
+    }
+
+    enum CodingKeys: String, CodingKey { case id, name, look }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decode(.id, or: UUID())
+        name = c.decode(.name, or: "Scene")
+        look = try c.decode(Look.self, forKey: .look)
     }
 }
 
@@ -288,8 +327,14 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public var systemAudio = true
     public var microphone = true
     public var microphoneID: String?
-    /// Filters on the microphone as it's recorded (and streamed).
-    public var micFilters = MicFilterSettings()
+    /// Filters on the microphone as it's recorded (and streamed). New
+    /// installs start with even speech and no rumble; a saved choice stays.
+    public var micFilters: MicFilterSettings = {
+        var f = MicFilterSettings()
+        f.lowCut = true
+        f.level = true
+        return f
+    }()
     /// Which apps system audio records.
     public var appAudio = AppAudio()
     /// Show the floating recording controls while recording.
@@ -318,7 +363,13 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
     public var outputFolder: String?
     /// Draw the preview at half the rate and resolution.
     public var lowPowerPreview = false
-    public var hotkeys = Hotkeys()
+    /// New installs can save a replay from anywhere (⇧⌘S, only taken while
+    /// the replay buffer is on).
+    public var hotkeys: Hotkeys = {
+        var h = Hotkeys()
+        h.saveReplay = Hotkeys.defaultSaveReplay
+        return h
+    }()
 
     public init() {}
 
@@ -339,11 +390,12 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         systemAudio = c.decode(.systemAudio, or: d.systemAudio)
         microphone = c.decode(.microphone, or: d.microphone)
         microphoneID = c.decode(.microphoneID, or: nil)
-        micFilters = c.decode(.micFilters, or: d.micFilters)
+        // Missing from an older file: it had no filters, so it keeps none.
+        micFilters = c.decode(.micFilters, or: MicFilterSettings())
         appAudio = c.decode(.appAudio, or: d.appAudio)
         recordingControls = c.decode(.recordingControls, or: d.recordingControls)
         quality = c.decode(.quality, or: d.quality)
-        scenes = c.decode(.scenes, or: [])
+        scenes = c.decodeList(.scenes)
         camera = c.decode(.camera, or: d.camera)
         cameraID = c.decode(.cameraID, or: nil)
         displayID = c.decode(.displayID, or: nil)
@@ -351,7 +403,7 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         region = c.decode(.region, or: nil)
         outputFolder = c.decode(.outputFolder, or: nil)
         lowPowerPreview = c.decode(.lowPowerPreview, or: d.lowPowerPreview)
-        hotkeys = c.decode(.hotkeys, or: d.hotkeys)
+        hotkeys = c.decode(.hotkeys, or: Hotkeys())
         microphoneName = c.decode(.microphoneName, or: nil)
         cameraResolution = c.decode(.cameraResolution, or: .auto)
         appBundleID = c.decode(.appBundleID, or: nil)
@@ -364,6 +416,18 @@ public struct RecorderSettings: Codable, Hashable, Sendable {
         s.longSide = s.longSide.clamped(640, 7680)
         s.look = s.look.normalized
         s.micFilters = s.micFilters.normalized
+        s.scenes = s.scenes.map { SavedScene(id: $0.id, name: $0.name, look: $0.look.normalized) }
+        if let r = s.region, !(r.width >= CaptureRegion.minimumSide && r.height >= CaptureRegion.minimumSide) { s.region = nil }
+        if s.outputFolder?.isEmpty == true { s.outputFolder = nil }
+        if s.appBundleID?.isEmpty == true { s.appBundleID = nil }
+        return s
+    }
+
+    /// The settings as a new launch starts with them: valid, and without
+    /// the window, whose number means another window (or none) by then.
+    public var restored: RecorderSettings {
+        var s = normalized
+        s.windowID = nil
         return s
     }
 }
@@ -389,7 +453,9 @@ public struct Hotkey: Codable, Hashable, Sendable {
         (control ? "⌃" : "") + (option ? "⌥" : "") + (shift ? "⇧" : "") + (command ? "⌘" : "") + Self.keyName(keyCode)
     }
 
-    static let functionKeys: Set<UInt16> = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+    static let functionKeys: Set<UInt16> = [
+        122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
+    ]
 
     /// ANSI key names by virtual key code.
     public static func keyName(_ code: UInt16) -> String {
@@ -401,6 +467,8 @@ public struct Hotkey: Codable, Hashable, Sendable {
             109: "F10", 103: "F11", 111: "F12", 49: "Space", 36: "↩", 53: "⎋", 51: "⌫", 48: "⇥",
             123: "←", 124: "→", 125: "↓", 126: "↑", 27: "-", 24: "=", 33: "[", 30: "]", 41: ";", 39: "'",
             43: ",", 47: ".", 44: "/", 42: "\\", 50: "`",
+            105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20",
+            117: "⌦", 115: "↖", 119: "↘", 116: "⇞", 121: "⇟",
         ]
         return names[code] ?? "Key \(code)"
     }
@@ -417,6 +485,8 @@ public struct Hotkeys: Codable, Hashable, Sendable {
     /// Studio mode: the staged scene goes live.
     public var studioGo: Hotkey?
     public init() {}
+
+    static let defaultSaveReplay = Hotkey(keyCode: 1, command: true, shift: true)   // ⇧⌘S
 
     /// Every shortcut by action, in the order Settings lists them.
     public var all: [Hotkey?] { [record, pause, saveReplay, stream, nextScene, previousScene, studioGo] }
@@ -507,6 +577,21 @@ public struct StreamDestination: Codable, Hashable, Identifiable, Sendable {
     public init(url: String = "rtmp://", enabled: Bool = true) {
         self.url = url
         self.enabled = enabled
+    }
+
+    enum CodingKeys: String, CodingKey { case id, url, enabled }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decode(.id, or: UUID())
+        url = try c.decode(String.self, forKey: .url)
+        enabled = c.decode(.enabled, or: true)
+    }
+
+    /// A saved list, without the items that can't be read.
+    public static func list(from data: Data) -> [StreamDestination] {
+        let all = try? JSONDecoder().decode([Readable<StreamDestination>].self, from: data)
+        return (all ?? []).compactMap(\.item)
     }
 
     public var isSRT: Bool { url.lowercased().hasPrefix("srt://") }
